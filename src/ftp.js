@@ -10,7 +10,7 @@ const http = require('http');
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
-const { pipeline, Transform } = require('stream');
+const { pipeline } = require('stream');
 const { norm, baseOf, parentOf } = require('./index-store');
 
 const fsp = fs.promises;
@@ -747,10 +747,8 @@ class FtpServer {
         // The player may close the data connection while we were waiting for Telegram to reply.
         // Piping into a destroyed socket throws ERR_STREAM_UNABLE_TO_PIPE, so guard + catch it.
         if (socket.destroyed) { try { res.destroy(); } catch { } return reject(Object.assign(new Error('client closed'), { code: 'ECONNRESET' })); }
-        let total = 0;
-        const counter = new Transform({ transform(chunk, _enc, cb) { total += chunk.length; cb(null, chunk); } });
         try {
-          pipeline(res, counter, socket, (err) => { if (err) reject(err); else resolve(total); });
+          pipeline(res, socket, (err) => { if (err) reject(err); else resolve(); });
         } catch (e) {
           try { res.destroy(); } catch { }
           reject(e);
@@ -773,9 +771,8 @@ class FtpServer {
       });
       req.on('error', reject);
       if (socket.destroyed) { try { req.destroy(); } catch { } return reject(Object.assign(new Error('client closed'), { code: 'ECONNRESET' })); }
-      const counter = new Transform({ transform(chunk, _enc, cb) { cb(null, chunk); } });
       try {
-        pipeline(socket, counter, req, (err) => { if (err) reject(err); });
+        pipeline(socket, req, (err) => { if (err) reject(err); });
       } catch (e) {
         try { req.destroy(); } catch { }
         reject(e);

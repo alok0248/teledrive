@@ -16,10 +16,10 @@ const CHANNEL_TITLE = 'TeleDrive';
 const CHANNEL_MARK = '#teledisco-v1';
 const INDEX_FILE_NAME = 'teledisco-indice.json';
 const CHUNK = 1024 * 1024; // 1 MiB por requisição (máximo do upload.GetFile)
-const PARALLEL = 8;      // paralel chunks per stream (max download speed / smooth video buffering)
+const PARALLEL = 10;     // paralel chunks per stream (max download speed / smooth video buffering)
 const UP_PARTE = 512 * 1024;            // tamanho de cada pedaço enviado (máximo do Telegram)
 const UP_GRANDE = 10 * 1024 * 1024;     // acima disso o Telegram exige o envio "grande"
-const UP_PARALELO = 6;                  // pedaços enviados ao mesmo tempo
+const UP_PARALELO = 10;                 // pedaços enviados ao mesmo tempo (upload speed)
 
 /** Onde ficam os recursos (ícones) de um .exe/.dll: lê o cabeçalho PE do 1º trecho. */
 function regiaoIconesPE(buf) {
@@ -70,7 +70,7 @@ class TelegramStorage {
     this._chunkCacheBytes = 0;
     this._chunkCacheMax = 128 * 1024 * 1024;
     this._getActive = 0;
-    this._getMax = 24;
+    this._getMax = 32;
     this._getQueue = [];
   }
 
