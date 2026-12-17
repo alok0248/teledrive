@@ -466,6 +466,29 @@ function renderFtp(f) {
     }
   }
 
+  // shared local drives (checkboxes)
+  const de = $('ftpDrives');
+  const drives = f.drives || [];
+  const dsig = JSON.stringify(drives.map((d) => [d.letter, d.selected]));
+  if (de.dataset.sig !== dsig) {
+    de.dataset.sig = dsig;
+    if (!drives.length) de.innerHTML = '<p class="vazio">No other drives found.</p>';
+    else {
+      de.innerHTML = '';
+      for (const d of drives) {
+        const row = document.createElement('label'); row.className = 'conv';
+        const cb = document.createElement('input'); cb.type = 'checkbox'; cb.checked = !!d.selected; cb.dataset.letter = d.letter;
+        cb.onchange = async () => {
+          const list = [...de.querySelectorAll('input[type=checkbox]')].filter((x) => x.checked).map((x) => x.dataset.letter);
+          const r = await chamar(null, 'ftpSalvarShares', list);
+          if (r) toast(`Shared drives: ${r.shares && r.shares.length ? r.shares.join(', ') : 'none'}.`);
+        };
+        const t = document.createElement('span'); t.className = 't'; t.textContent = `${d.letter}:${d.system ? '  (system)' : ''}`;
+        row.appendChild(cb); row.appendChild(t); de.appendChild(row);
+      }
+    }
+  }
+
   const ue = $('ftpUsuarios');
   const usig = JSON.stringify((f.users || []).map((u) => [u.id, u.username, u.readOnly]));
   if (ue.dataset.sig !== usig) {

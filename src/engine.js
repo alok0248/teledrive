@@ -118,29 +118,66 @@ class Engine {
       users: (this.config.ftpUsers || []).map(publicUser),
       sessions: this.ftp ? this.ftp.sessionsList() : [],
       addresses: this._ftpAddresses(this._ftpPort()),
+      shares: [...(this.config.ftpShares || [])],
+      drives: this.ftpDrives(),
     };
+  }
+
+  /** Local drives that can be shared over FTP (excluding the drive letter TeleDrive itself uses). */
+  ftpDrives() {
+    const shares = this.config.ftpShares || [];
+    const mount = this.mounter && this.mounter.letter ? this.mounter.letter.toUpperCase() : null;
+    const sys = String(process.env.SystemDrive || 'C:').replace(':', '').toUpperCase();
+    const out = [];
+    for (let c = 67; c <= 90; c++) {
+      const L = String.fromCharCode(c);
+      if (mount && L === mount) continue;
+      let ok = false;
+      try { ok = fs.existsSync(`${L}:\\`); } catch { }
+      if (ok) out.push({ letter: L, selected: shares.includes(L), system: L === sys });
+    }
+    return out;
+  }
+
+  setFtpShares(list) {
+    const arr = Array.isArray(list) ? list.map((x) => String(x).toUpperCase()).filter((x) => /^[A-Z]$/.test(x)) : [];
+    this.config.ftpShares = [...new Set(arr)];
+    this.saveConfig(this.config);
+    this.log(`FTP shared drives: ${this.config.ftpShares.length ? this.config.ftpShares.join(', ') : 'none'}.`);
+    this._emit();
+    return this.ftpInfo();
   }
 
   async startFtp() {
     if (this.ftp) return this.ftpInfo();
-    if (!this.server || !this.token) { this._ftpError = 'Sign in to Telegram first.'; this._emit(); return this.ftpInfo(); }
     this._ftpError = null;
     const srv = new FtpServer({
       port: this._ftpPort(), bindHost: this._ftpBind(), index: this.index,
-      davPort: this.server.port, token: this.token,
+      davPort: this.server ? this.server.port : 0, token: this.token || '',
       getUsers: () => this.config.ftpUsers || [],
+      getShares: () => (this.config.ftpShares || []).filter((L) => !this.mounter.letter || String(L).toUpperCase() !== this.mounter.letter.toUpperCase()),
       log: this.log, onActivity: () => this._emit(),
+      onClosed: () => { if (this.ftp === srv) { this.ftp = null; this._emit(); } },
     });
     try {
       await srv.start();
       this.ftp = srv;
-      this.log(`FTP server listening on ${this._ftpBind()}:${srv.port} (${(this.config.ftpUsers || []).length} user(s)).`);
+      this.log(`FTP server listening on ${this._ftpBind()}:${srv.port} (${(this.config.ftpUsers || []).length} user(s), ${(this.config.ftpShares || []).length} shared drive(s)).`);
     } catch (e) {
       this._ftpError = e.message;
       this.log('FTP could not start:', e.message);
     }
     this._emit();
     return this.ftpInfo();
+  }
+
+  /** Keep the FTP service alive: if it is enabled and not running, start it again. */
+  iniciarFtpWatchdog() {
+    if (this._ftpWatchdog) return;
+    this._ftpWatchdog = setInterval(() => {
+      if (this.config.ftpEnabled && !this.ftp) this.startFtp().catch(() => { });
+    }, 10000);
+    if (this._ftpWatchdog.unref) this._ftpWatchdog.unref();
   }
 
   stopFtp() {
@@ -852,7 +889,8 @@ class Engine {
     });
     await this.server.listen(0);
     this.log('Local server ready on port', this.server.port);
-    if (this.config.ftpEnabled) this.startFtp().catch(() => {});
+    if (this.ftp) this.ftp.setDav(this.server.port, this.token);
+    else if (this.config.ftpEnabled) this.startFtp().catch(() => {});
   }
 
   async mount(letter) {
@@ -1007,6 +1045,7 @@ class Engine {
 
   async shutdown() {
     this._pararTimers();
+    if (this._ftpWatchdog) { clearInterval(this._ftpWatchdog); this._ftpWatchdog = null; }
     this.miniaturas.parar();
     await this.mounter.unmount().catch(() => {});
     if (this.index.rev && this._backupTimer) { clearTimeout(this._backupTimer); this._backupTimer = null; await this.backupNow().catch(() => {}); }

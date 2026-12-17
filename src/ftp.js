@@ -8,8 +8,12 @@
 const net = require('net');
 const http = require('http');
 const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
 const { pipeline, Transform } = require('stream');
 const { norm, baseOf, parentOf } = require('./index-store');
+
+const fsp = fs.promises;
 
 const CRLF = '\r\n';
 
@@ -176,7 +180,7 @@ class FtpSession {
     this.pasvSrv = srv;
     this.dataPromise = new Promise((resolve, reject) => {
       this.dataReject = reject;
-      srv.once('connection', (s) => { s.setTimeout(0); resolve(s); });
+      srv.once('connection', (s) => { s.setTimeout(0); try { s.setNoDelay(true); } catch { } resolve(s); });
       srv.once('error', reject);
     });
     // swallow unhandled rejection if nobody ever uses it
@@ -197,7 +201,7 @@ class FtpSession {
         this.portTarget = null;
         const s = net.connect(port, host);
         const t = setTimeout(() => { s.destroy(); reject(new Error('data connect timeout')); }, 15000);
-        s.once('connect', () => { clearTimeout(t); resolve(s); });
+        s.once('connect', () => { clearTimeout(t); try { s.setNoDelay(true); } catch { } resolve(s); });
         s.once('error', (e) => { clearTimeout(t); reject(e); });
         return;
       }
@@ -282,9 +286,17 @@ class FtpSession {
     return this._reply(230, 'Logged in');
   }
 
-  _cmdCwd(arg) {
+  async _cmdCwd(arg) {
     if (!this.authed) return this._reply(530, 'Log in first');
     const p = this._abs(arg);
+    if (p === '/Local' && this.server.getShares().length) { this.cwd = '/Local'; return this._reply(250, 'Directory changed'); }
+    const loc = this._resolveLocal(p);
+    if (loc) {
+      const st = await fsp.stat(loc.fsPath).catch(() => null);
+      if (!st || !st.isDirectory()) return this._reply(550, 'Not a folder');
+      this.cwd = p;
+      return this._reply(250, 'Directory changed');
+    }
     const node = this.server.index.get(p);
     if (!node || node.type !== 'dir') return this._reply(550, 'Not a folder');
     this.cwd = node.path;
@@ -312,7 +324,46 @@ class FtpSession {
     return this._reply(200, 'PORT command successful');
   }
 
-  _entries(dir) {
+  // ---------- shared local drives (under /Local/<L>) ----------
+  /** Resolve a virtual path to a real Windows path if it lives in an enabled local share. */
+  _resolveLocal(vp) {
+    const segs = norm(vp).split('/').filter(Boolean);
+    if (segs.length < 2 || segs[0] !== 'Local') return null;
+    const letter = segs[1].toUpperCase();
+    if (!/^[A-Z]$/.test(letter) || !this.server.getShares().includes(letter)) return null;
+    const root = letter + ':\\';
+    const rest = segs.slice(2);
+    const fsPath = rest.length ? path.win32.join(root, ...rest) : root;
+    const r = path.win32.resolve(fsPath);
+    if (r.toUpperCase() !== root.toUpperCase() && !r.toUpperCase().startsWith(root.toUpperCase())) return null;
+    return { letter, root, fsPath: r };
+  }
+
+  async _dirEntries(dir) {
+    dir = norm(dir);
+    if (dir === '/') {
+      const list = this.server.index.list('/').map((n) => ({ name: baseOf(n.path), type: n.type, size: n.size || 0, mtime: n.mtime }));
+      if (this.server.getShares().length) list.unshift({ name: 'Local', type: 'dir', size: 0, mtime: Date.now() });
+      return list;
+    }
+    if (dir === '/Local') return this.server.getShares().map((L) => ({ name: L, type: 'dir', size: 0, mtime: Date.now() }));
+    const loc = this._resolveLocal(dir);
+    if (loc) {
+      const st = await fsp.stat(loc.fsPath).catch(() => null);
+      if (!st) return null;
+      if (st.isFile()) return [{ name: baseOf(dir), type: 'file', size: st.size, mtime: st.mtimeMs }];
+      if (!st.isDirectory()) return null;
+      let ents;
+      try { ents = await fsp.readdir(loc.fsPath, { withFileTypes: true }); } catch { return null; }
+      const out = [];
+      for (const e of ents) {
+        if (e.isDirectory()) { out.push({ name: e.name, type: 'dir', size: 0, mtime: 0 }); continue; }
+        if (!e.isFile()) continue;
+        const s = await fsp.stat(path.win32.join(loc.fsPath, e.name)).catch(() => null);
+        out.push({ name: e.name, type: 'file', size: s ? s.size : 0, mtime: s ? s.mtimeMs : 0 });
+      }
+      return out;
+    }
     const node = this.server.index.get(dir);
     if (!node) return null;
     if (node.type === 'file') return [{ name: baseOf(dir), type: 'file', size: node.size || 0, mtime: node.mtime }];
@@ -322,7 +373,7 @@ class FtpSession {
   async _cmdList(arg, namesOnly) {
     if (!this.authed) return this._reply(530, 'Log in first');
     const dir = this._listPath(arg);
-    const entries = this._entries(dir);
+    const entries = await this._dirEntries(dir);
     if (!entries) return this._reply(550, 'Not found');
     const data = await this._getData().catch(() => null);
     if (!data) return this._reply(425, 'Cannot open data connection');
@@ -342,7 +393,7 @@ class FtpSession {
   async _cmdMlsd(arg) {
     if (!this.authed) return this._reply(530, 'Log in first');
     const dir = this._listPath(arg);
-    const entries = this._entries(dir);
+    const entries = await this._dirEntries(dir);
     if (!entries) return this._reply(550, 'Not found');
     const data = await this._getData().catch(() => null);
     if (!data) return this._reply(425, 'Cannot open data connection');
@@ -356,15 +407,28 @@ class FtpSession {
     this._writeAndClose(data, text, 'Directory send OK');
   }
 
-  _cmdMlst(arg) {
+  async _cmdMlst(arg) {
     if (!this.authed) return this._reply(530, 'Log in first');
     const p = this._abs(arg || this.cwd);
-    const node = this.server.index.get(p);
-    if (!node) return this._reply(550, 'Not found');
+    let type, size = 0, mtime = Date.now();
+    const loc = this._resolveLocal(p);
+    if (loc) {
+      const st = await fsp.stat(loc.fsPath).catch(() => null);
+      if (!st) return this._reply(550, 'Not found');
+      type = st.isDirectory() ? 'dir' : 'file';
+      size = st.isFile() ? st.size : 0;
+      mtime = st.mtimeMs;
+    } else if (p === '/Local') {
+      type = 'dir';
+    } else {
+      const node = this.server.index.get(p);
+      if (!node) return this._reply(550, 'Not found');
+      type = node.type; size = node.size || 0; mtime = node.mtime;
+    }
     const perm = this._isReadOnly() ? 'el' : 'adfrw';
-    const facts = node.type === 'dir'
-      ? `type=dir;modify=${mlsdTime(node.mtime)};perm=${perm};`
-      : `type=file;size=${node.size || 0};modify=${mlsdTime(node.mtime)};perm=${perm};`;
+    const facts = type === 'dir'
+      ? `type=dir;modify=${mlsdTime(mtime)};perm=${perm};`
+      : `type=file;size=${size};modify=${mlsdTime(mtime)};perm=${perm};`;
     if (this.closed) return;
     try { this.socket.write(`250-Listing ${p}${CRLF} ${facts} ${p}${CRLF}250 End${CRLF}`); } catch { }
   }
@@ -381,6 +445,8 @@ class FtpSession {
   async _cmdRetr(arg) {
     if (!this.authed) return this._reply(530, 'Log in first');
     const p = this._abs(arg);
+    const loc = this._resolveLocal(p);
+    if (loc) return this._retrLocal(loc);
     const node = this.server.index.get(p);
     if (!node || node.type !== 'file') return this._reply(550, 'File not found');
     const rest = this.rest; this.rest = 0; // REST applies to this RETR only (even if it is aborted)
@@ -397,11 +463,31 @@ class FtpSession {
     }
   }
 
+  async _retrLocal(loc) {
+    const st = await fsp.stat(loc.fsPath).catch(() => null);
+    if (!st || !st.isFile()) return this._reply(550, 'File not found');
+    const rest = this.rest; this.rest = 0;
+    const data = await this._getData().catch(() => null);
+    if (!data) return this._reply(425, 'Cannot open data connection');
+    this._reply(150, 'Opening data connection');
+    try {
+      const stream = fs.createReadStream(loc.fsPath, { start: rest || 0 });
+      await new Promise((resolve, reject) => { pipeline(stream, data, (e) => (e ? reject(e) : resolve())); });
+      this._reply(226, 'Transfer complete');
+    } catch (e) {
+      this._transferFailed(e);
+    } finally {
+      try { data.destroy(); } catch { }
+    }
+  }
+
   async _cmdStor(arg) {
     if (!this.authed) return this._reply(530, 'Log in first');
     if (this._isReadOnly()) { this._denyData(); return this._reply(550, 'Read-only account'); }
     const p = this._abs(arg);
     if (p === '/') { this._denyData(); return this._reply(550, 'Invalid name'); }
+    const loc = this._resolveLocal(p);
+    if (loc) return this._storLocal(loc);
     if (this.rest) { this.rest = 0; this._denyData(); return this._reply(502, 'Resuming uploads is not supported'); }
     const data = await this._getData().catch(() => null);
     if (!data) return this._reply(425, 'Cannot open data connection');
@@ -416,10 +502,38 @@ class FtpSession {
     }
   }
 
+  async _storLocal(loc) {
+    this.rest = 0;
+    const data = await this._getData().catch(() => null);
+    if (!data) return this._reply(425, 'Cannot open data connection');
+    await fsp.mkdir(path.win32.dirname(loc.fsPath), { recursive: true }).catch(() => { });
+    this._reply(150, 'Ok to send data');
+    try {
+      const ws = fs.createWriteStream(loc.fsPath);
+      await new Promise((resolve, reject) => { pipeline(data, ws, (e) => (e ? reject(e) : resolve())); });
+      this._reply(226, 'Transfer complete');
+    } catch (e) {
+      this._transferFailed(e, true);
+    } finally {
+      try { data.destroy(); } catch { }
+    }
+  }
+
   async _cmdDelete(arg, isDir) {
     if (!this.authed) return this._reply(530, 'Log in first');
     if (this._isReadOnly()) return this._reply(550, 'Read-only account');
     const p = this._abs(arg);
+    const loc = this._resolveLocal(p);
+    if (loc) {
+      const st = await fsp.stat(loc.fsPath).catch(() => null);
+      if (!st) return this._reply(550, 'Not found');
+      if (isDir && !st.isDirectory()) return this._reply(550, 'Not a folder');
+      if (!isDir && !st.isFile()) return this._reply(550, 'Is a folder');
+      try {
+        if (isDir) await fsp.rmdir(loc.fsPath); else await fsp.unlink(loc.fsPath);
+        return this._reply(250, 'Deleted');
+      } catch (e) { return this._reply(550, 'Delete failed: ' + e.message); }
+    }
     const node = this.server.index.get(p);
     if (!node) return this._reply(550, 'Not found');
     if (isDir && node.type !== 'dir') return this._reply(550, 'Not a folder');
@@ -434,6 +548,11 @@ class FtpSession {
     if (!this.authed) return this._reply(530, 'Log in first');
     if (this._isReadOnly()) return this._reply(550, 'Read-only account');
     const p = this._abs(arg);
+    const loc = this._resolveLocal(p);
+    if (loc) {
+      try { await fsp.mkdir(loc.fsPath); return this._reply(257, `"${p}" created`); }
+      catch (e) { return this._reply(550, 'Could not create the folder'); }
+    }
     try {
       const st = await this.server.dav('MKCOL', p);
       if (st < 300) return this._reply(257, `"${p}" created`);
@@ -441,10 +560,17 @@ class FtpSession {
     } catch (e) { return this._reply(550, 'Could not create the folder'); }
   }
 
-  _cmdRnfr(arg) {
+  async _cmdRnfr(arg) {
     if (!this.authed) return this._reply(530, 'Log in first');
     if (this._isReadOnly()) return this._reply(550, 'Read-only account');
     const p = this._abs(arg);
+    const loc = this._resolveLocal(p);
+    if (loc) {
+      const st = await fsp.stat(loc.fsPath).catch(() => null);
+      if (!st) return this._reply(550, 'Not found');
+      this.renameFrom = p;
+      return this._reply(350, 'Ready for RNTO');
+    }
     if (!this.server.index.get(p)) return this._reply(550, 'Not found');
     this.renameFrom = p;
     return this._reply(350, 'Ready for RNTO');
@@ -457,30 +583,58 @@ class FtpSession {
     const to = this._abs(arg);
     const from = this.renameFrom;
     this.renameFrom = null;
+    const lf = this._resolveLocal(from), lt = this._resolveLocal(to);
+    if (lf && lt) {
+      try { await fsp.rename(lf.fsPath, lt.fsPath); return this._reply(250, 'Renamed'); }
+      catch (e) { return this._reply(550, 'Rename failed: ' + e.message); }
+    }
+    if (lf || lt) return this._reply(550, 'Rename failed');
     try {
       const st = await this.server.dav('MOVE', from, { Destination: `${this.server.davBase()}${encodePath(to)}` });
       return st < 300 ? this._reply(250, 'Renamed') : this._reply(550, 'Rename failed');
     } catch (e) { return this._reply(550, 'Rename failed: ' + e.message); }
   }
 
-  _cmdSize(arg) {
+  async _cmdSize(arg) {
     if (!this.authed) return this._reply(530, 'Log in first');
-    const node = this.server.index.get(this._abs(arg));
+    const p = this._abs(arg);
+    const loc = this._resolveLocal(p);
+    if (loc) {
+      const st = await fsp.stat(loc.fsPath).catch(() => null);
+      if (!st || !st.isFile()) return this._reply(550, 'Not a file');
+      return this._reply(213, String(st.size));
+    }
+    const node = this.server.index.get(p);
     if (!node || node.type !== 'file') return this._reply(550, 'Not a file');
     return this._reply(213, String(node.size || 0));
   }
 
-  _cmdMdtm(arg) {
+  async _cmdMdtm(arg) {
     if (!this.authed) return this._reply(530, 'Log in first');
-    const node = this.server.index.get(this._abs(arg));
+    const p = this._abs(arg);
+    const loc = this._resolveLocal(p);
+    if (loc) {
+      const st = await fsp.stat(loc.fsPath).catch(() => null);
+      if (!st) return this._reply(550, 'Not found');
+      return this._reply(213, mlsdTime(st.mtimeMs));
+    }
+    const node = this.server.index.get(p);
     if (!node) return this._reply(550, 'Not found');
     return this._reply(213, mlsdTime(node.mtime));
   }
 
-  _cmdStat(arg) {
+  async _cmdStat(arg) {
     if (!this.authed) return this._reply(530, 'Log in first');
     if (!arg) return this._multi(211, ['TeleDrive FTP status:', ` Connected: ${this.user.username}`, ` CWD: ${this.cwd}`, 'End']);
-    const node = this.server.index.get(this._abs(arg));
+    const p = this._abs(arg);
+    const loc = this._resolveLocal(p);
+    if (loc) {
+      const st = await fsp.stat(loc.fsPath).catch(() => null);
+      if (!st) return this._reply(550, 'Not found');
+      const line = st.isDirectory() ? this._listLine({ type: 'dir', name: baseOf(p), mtime: st.mtimeMs }) : this._listLine({ type: 'file', name: baseOf(p), size: st.size, mtime: st.mtimeMs });
+      return this._multi(213, ['Status:', ' ' + line, 'End']);
+    }
+    const node = this.server.index.get(p);
     if (!node) return this._reply(550, 'Not found');
     const line = node.type === 'dir' ? this._listLine({ type: 'dir', name: baseOf(node.path), mtime: node.mtime }) : this._listLine({ type: 'file', name: baseOf(node.path), size: node.size || 0, mtime: node.mtime });
     return this._multi(213, ['Status:', ' ' + line, 'End']);
@@ -497,34 +651,52 @@ class FtpServer {
    * @param {string} o.token           WebDAV bearer token
    * @param {() => object[]} o.getUsers live list of {username, salt, hash, readOnly}
    */
-  constructor({ port, bindHost, index, davPort, token, getUsers, log, onActivity }) {
+  constructor({ port, bindHost, index, davPort, token, getUsers, getShares, log, onActivity, onClosed }) {
     this.port = port;
     this.bindHost = bindHost || '0.0.0.0';
     this.index = index;
     this.davPort = davPort;
     this.token = token;
     this.getUsers = getUsers || (() => []);
+    this.getShares = getShares || (() => []);
     this.log = log || (() => { });
     this.onActivity = onActivity || (() => { });
+    this.onClosed = onClosed || null;   // lets the engine start it again if it ever stops
     this.server = null;
     this.sessions = new Map();
     this._lastEmit = 0;
+    this._stopping = false;
+    this._closedOnce = false;
   }
+
+  /** Update the local TeleDrive server endpoint once Telegram signs in (FTP may start earlier). */
+  setDav(port, token) { if (port) this.davPort = port; if (token) this.token = token; }
 
   start() {
     return new Promise((resolve, reject) => {
+      this._stopping = false;
+      this._closedOnce = false;
       this.server = net.createServer((s) => this._onConnection(s));
-      this.server.once('error', reject);
+      const onErr = (e) => reject(e);
+      this.server.once('error', onErr);
       this.server.listen(this.port, this.bindHost, () => {
         this.port = this.server.address().port;
-        this.server.removeListener('error', reject);
-        this.server.on('error', (e) => this.log('FTP server error:', e.message));
+        this.server.removeListener('error', onErr);
+        this.server.on('error', (e) => { this.log('FTP server error:', e.message); this._closed(); });
+        this.server.on('close', () => this._closed());
         resolve(this.port);
       });
     });
   }
 
+  _closed() {
+    if (this._stopping || this._closedOnce) return;
+    this._closedOnce = true;
+    if (this.onClosed) { try { this.onClosed(); } catch { } }
+  }
+
   stop() {
+    this._stopping = true;
     for (const s of this.sessions.values()) { try { s._close(); } catch { } }
     this.sessions.clear();
     if (this.server) { try { this.server.close(); } catch { } this.server = null; }

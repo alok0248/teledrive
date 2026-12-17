@@ -219,6 +219,9 @@ app.whenReady().then(async () => {
   });
   // depois de qualquer login (QR, telefone ou reconexão) monta a unidade sozinho
   engine.onLoggedIn = () => { if (config.autoMount !== false) doMount().then(() => engine.refreshLetters()).catch(() => {}); };
+  // Keep the FTP service up: start it now if enabled and auto-restart it if it ever stops.
+  engine.iniciarFtpWatchdog();
+  if (config.ftpEnabled) engine.startFtp().catch(() => {});
   createWindow();
   tray = new Tray(nativeImage.createFromPath(iconPath));
   tray.on('click', () => { win.show(); win.focus(); });
@@ -348,6 +351,7 @@ ipcMain.handle('ftpAdicionarUsuario', wrap((u) => engine.ftpAddUser(u)));
 ipcMain.handle('ftpRemoverUsuario', wrap((id) => engine.ftpRemoveUser(id)));
 ipcMain.handle('ftpAtualizarUsuario', wrap((id, u) => engine.ftpUpdateUser(id, u)));
 ipcMain.handle('ftpDesconectar', wrap((id) => engine.ftpKick(id)));
+ipcMain.handle('ftpSalvarShares', wrap((list) => engine.setFtpShares(list)));
 ipcMain.handle('validarChaveApi', wrap((id, hash) => validarChave(id, hash)));
 ipcMain.handle('salvarChaveApi', wrap((id, hash) => engine.setApiKey(id, hash)));
 ipcMain.handle('limparChaveApi', wrap(() => engine.clearApiKey()));

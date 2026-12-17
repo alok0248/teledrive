@@ -44,6 +44,7 @@ contextBridge.exposeInMainWorld('api', {
   ftpRemoverUsuario: call('ftpRemoverUsuario'),
   ftpAtualizarUsuario: call('ftpAtualizarUsuario'),
   ftpDesconectar: call('ftpDesconectar'),
+  ftpSalvarShares: call('ftpSalvarShares'),
   opcoes: call('opcoes'),
   salvarOpcoes: call('salvarOpcoes'),
   escolherPastaCache: call('escolherPastaCache'),
