@@ -29,6 +29,13 @@ function verifyPassword(pass, saltHex, hashHex) {
 function publicUser(u) {
   return { id: u.id, username: u.username, readOnly: !!u.readOnly, createdAt: u.createdAt || 0 };
 }
+// A player that seeks/stops closes the data socket on purpose. Treat that as a normal abort, not a server error.
+function isAbort(e) {
+  if (!e) return false;
+  const c = e.code || '';
+  if (c === 'ECONNRESET' || c === 'EPIPE' || c === 'ERR_STREAM_PREMATURE_CLOSE') return true;
+  return /aborted|ECONNRESET|premature close|User callback error/i.test(e.message || '');
+}
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const pad = (n) => String(n).padStart(2, '0');
@@ -64,14 +71,7 @@ class FtpSession {
     this.dataReject = null;
     this.closed = false;
     this.q = Promise.resolve();
-    // activity shown in the app
-    this.op = 'idle';
-    this.opPath = '';
-    this.bytes = 0;
-    this.total = 0;
-    this.opStarted = 0;
     this.lastCmd = '';
-    this.tick = 0;
 
     socket.setEncoding('utf8');
     socket.on('data', (d) => this._onData(d));
@@ -82,11 +82,7 @@ class FtpSession {
   }
 
   info() {
-    return {
-      id: this.id, user: this.user ? this.user.username : null, ip: this.ip,
-      since: this.connectedAt, cwd: this.cwd, op: this.op, path: this.opPath,
-      bytes: this.bytes, total: this.total, startedAt: this.opStarted,
-    };
+    return { id: this.id, user: this.user ? this.user.username : null, ip: this.ip, since: this.connectedAt };
   }
 
   _touch() {
@@ -159,18 +155,10 @@ class FtpSession {
 
   _isReadOnly() { return !!(this.user && this.user.readOnly); }
 
-  _beginOp(op, p, total) {
-    this.op = op; this.opPath = p; this.bytes = 0; this.total = total || 0; this.opStarted = Date.now();
-    this.server._emitActivity();
-  }
-  _endOp() {
-    this.op = 'idle'; this.opPath = ''; this.total = 0; this.opStarted = 0;
-    this.server._emitActivity();
-  }
-  _progress(n) {
-    this.bytes += n;
-    const now = Date.now();
-    if (now - this.tick >= 500) { this.tick = now; this.server._emitActivity(); }
+  _transferFailed(e, upload) {
+    const aborted = isAbort(e);
+    if (!aborted) this.server.log(`[ftp ${this.ip}] ${upload ? 'upload' : 'download'} failed: ${e.message}`);
+    this._reply(aborted ? 426 : (upload ? 550 : 451), aborted ? 'Connection closed; transfer aborted' : ('Transfer failed: ' + e.message));
   }
 
   // ---------- data connection ----------
@@ -383,15 +371,13 @@ class FtpSession {
     const data = await this._getData().catch(() => null);
     if (!data) return this._reply(425, 'Cannot open data connection');
     this._reply(150, 'Opening data connection');
-    this._beginOp('download', p, node.size || 0);
     try {
-      await this.server.streamGet(p, this.rest, data, (n) => this._progress(n));
+      await this.server.streamGet(p, this.rest, data);
       this.rest = 0;
       this._reply(226, 'Transfer complete');
     } catch (e) {
-      this._reply(451, 'Transfer failed: ' + e.message);
+      this._transferFailed(e);
     } finally {
-      this._endOp();
       try { data.destroy(); } catch { }
     }
   }
@@ -405,14 +391,12 @@ class FtpSession {
     const data = await this._getData().catch(() => null);
     if (!data) return this._reply(425, 'Cannot open data connection');
     this._reply(150, 'Ok to send data');
-    this._beginOp('upload', p, 0);
     try {
-      await this.server.streamPut(p, data, (n) => this._progress(n));
+      await this.server.streamPut(p, data);
       this._reply(226, 'Transfer complete');
     } catch (e) {
-      this._reply(550, 'Upload failed: ' + e.message);
+      this._transferFailed(e, true);
     } finally {
-      this._endOp();
       try { data.destroy(); } catch { }
     }
   }
@@ -531,8 +515,27 @@ class FtpServer {
     if (this.server) { try { this.server.close(); } catch { } this.server = null; }
   }
 
-  sessionsList() { return [...this.sessions.values()].map((s) => s.info()); }
-  kick(id) { const s = this.sessions.get(id); if (s) { s._reply(421, 'Disconnected by the host'); s._close(); return true; } return false; }
+  // One entry per connected device (user + IP), even when the client opens several control connections.
+  sessionsList() {
+    const groups = new Map();
+    for (const s of this.sessions.values()) {
+      const info = s.info();
+      const key = `${info.user || ''}\u0000${info.ip}`;
+      const g = groups.get(key);
+      if (!g) groups.set(key, { id: key, user: info.user, ip: info.ip, since: info.since });
+      else if (info.since < g.since) g.since = info.since;
+    }
+    return [...groups.values()];
+  }
+  kick(id) {
+    let any = false;
+    for (const s of this.sessions.values()) {
+      const info = s.info();
+      const key = `${info.user || ''}\u0000${info.ip}`;
+      if (s.id === id || key === id) { try { s._reply(421, 'Disconnected by the host'); s._close(); } catch { } any = true; }
+    }
+    return any;
+  }
 
   davBase() { return `http://127.0.0.1:${this.davPort}`; }
 

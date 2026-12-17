@@ -235,6 +235,12 @@ const wrap = (fn) => async (_e, ...args) => {
   try { return { ok: true, data: await fn(...args) }; }
   catch (e) { const m = traduz(e); if (engine) engine.log('Error:', m); return { ok: false, error: m }; }
 };
+// The build tools require a strict semver version, but the version is shown with a 3-digit patch
+// (0.0.7 -> 0.0.007). This only affects the text the interface displays.
+function versaoExibida() {
+  return String(app.getVersion()).replace(/^(\d+)\.(\d+)\.(\d+)/, (_m, a, b, c) => `${a}.${b}.${c.padStart(3, '0')}`);
+}
+
 function traduz(e) {
   const m = e.errorMessage || e.message || String(e);
   const map = {
@@ -250,7 +256,7 @@ function traduz(e) {
   return m;
 }
 
-ipcMain.handle('estado', wrap(async () => ({ ...(await engine.state()), variante: VARIANTE || 'personal', versao: app.getVersion() })));
+ipcMain.handle('estado', wrap(async () => ({ ...(await engine.state()), variante: VARIANTE || 'personal', versao: versaoExibida() })));
 ipcMain.handle('enviarCodigo', wrap((phone) => engine.sendCode(phone)));
 ipcMain.handle('entrar', wrap((code) => engine.signIn(code)));
 ipcMain.handle('senha', wrap((pw) => engine.checkPassword(pw)));

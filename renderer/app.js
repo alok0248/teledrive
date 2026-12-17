@@ -19,7 +19,6 @@ const fmtEta = (s) => {
   return h ? `${h}h ${m}m` : m ? `${m}m ${sec}s` : `${sec}s`;
 };
 const _spCache = new Map();   // per-item speed sampling for mount-driven activity
-const _ftpSp = new Map();     // per-session speed sampling for FTP connections
 
 function toast(msg, erro) {
   const t = $('toast');
@@ -493,21 +492,13 @@ function renderFtp(f) {
 
   const se = $('ftpSessoes');
   const sessions = f.sessions || [];
-  const now = Date.now();
-  if (!sessions.length) { se.innerHTML = '<p class="vazio">No one connected.</p>'; _ftpSp.clear(); }
+  if (!sessions.length) { se.innerHTML = '<p class="vazio">No one connected.</p>'; }
   else {
     se.innerHTML = '';
-    const OP = { download: 'Downloading', upload: 'Uploading', list: 'Listing', idle: 'Idle' };
     for (const s of sessions) {
-      const prev = _ftpSp.get(s.id);
-      let spd = 0;
-      if (prev && now > prev.at && s.bytes >= prev.bytes) spd = Math.max(0, (s.bytes - prev.bytes) / ((now - prev.at) / 1000));
-      _ftpSp.set(s.id, { bytes: s.bytes, at: now });
       const row = document.createElement('div'); row.className = 'conv';
       const t = document.createElement('span'); t.className = 't'; t.textContent = `${s.user || '?'} @ ${s.ip}`;
-      const what = s.op === 'idle' ? 'Idle' : `${OP[s.op] || s.op} ${s.path || ''}`;
-      const extra = (s.op !== 'idle' && s.bytes ? ` · ${fmt(s.bytes)}${spd > 0 ? ` (${fmt(spd)}/s)` : ''}` : '');
-      const tag = document.createElement('span'); tag.className = 'tag'; tag.textContent = what + extra;
+      const tag = document.createElement('span'); tag.className = 'tag'; tag.textContent = s.since ? 'connected ' + new Date(s.since).toLocaleTimeString('en-US') : 'connected';
       const k = document.createElement('button'); k.className = 'sec'; k.textContent = 'Disconnect';
       k.onclick = async () => { if (await chamar(k, 'ftpDesconectar', s.id)) toast('Disconnected.'); };
       row.appendChild(t); row.appendChild(tag); row.appendChild(k);
