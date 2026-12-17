@@ -105,7 +105,8 @@ class FtpSession {
     if (this.closed) return;
     const line = text === undefined || text === null ? String(code) : `${code} ${text}`;
     try { this.socket.write(line + CRLF); } catch { }
-    this.server.log(`[ftp ${this.ip}] > ${line}`);
+    // Only surface real problems in the log: skip the normal 1xx/2xx/3xx chatter and expected aborts.
+    if (Number(code) >= 400 && Number(code) !== 426) this.server.log(`[ftp ${this.ip}] > ${line}`);
   }
 
   _multi(code, lines) {
@@ -113,7 +114,7 @@ class FtpSession {
     let out = '';
     for (let i = 0; i < lines.length; i++) out += `${code}${i === lines.length - 1 ? ' ' : '-'}${lines[i]}${CRLF}`;
     try { this.socket.write(out); } catch { }
-    this.server.log(`[ftp ${this.ip}] > ${code} ${lines[lines.length - 1]}`);
+    if (Number(code) >= 400) this.server.log(`[ftp ${this.ip}] > ${code} ${lines[lines.length - 1]}`);
   }
 
   _onData(chunk) {
@@ -245,6 +246,7 @@ class FtpSession {
       case 'LIST': return this._cmdList(arg, false);
       case 'NLST': return this._cmdList(arg, true);
       case 'MLSD': return this._cmdMlsd(arg);
+      case 'MLST': return this._cmdMlst(arg);
       case 'RETR': return this._cmdRetr(arg);
       case 'STOR': return this._cmdStor(arg);
       case 'APPE': return this._reply(502, 'Appending is not supported');
@@ -354,6 +356,19 @@ class FtpSession {
     this._writeAndClose(data, text, 'Directory send OK');
   }
 
+  _cmdMlst(arg) {
+    if (!this.authed) return this._reply(530, 'Log in first');
+    const p = this._abs(arg || this.cwd);
+    const node = this.server.index.get(p);
+    if (!node) return this._reply(550, 'Not found');
+    const perm = this._isReadOnly() ? 'el' : 'adfrw';
+    const facts = node.type === 'dir'
+      ? `type=dir;modify=${mlsdTime(node.mtime)};perm=${perm};`
+      : `type=file;size=${node.size || 0};modify=${mlsdTime(node.mtime)};perm=${perm};`;
+    if (this.closed) return;
+    try { this.socket.write(`250-Listing ${p}${CRLF} ${facts} ${p}${CRLF}250 End${CRLF}`); } catch { }
+  }
+
   _writeAndClose(data, text, msg) {
     let done = false;
     const finish = () => { if (done) return; done = true; this._reply(226, msg); };
@@ -368,12 +383,12 @@ class FtpSession {
     const p = this._abs(arg);
     const node = this.server.index.get(p);
     if (!node || node.type !== 'file') return this._reply(550, 'File not found');
+    const rest = this.rest; this.rest = 0; // REST applies to this RETR only (even if it is aborted)
     const data = await this._getData().catch(() => null);
     if (!data) return this._reply(425, 'Cannot open data connection');
     this._reply(150, 'Opening data connection');
     try {
-      await this.server.streamGet(p, this.rest, data);
-      this.rest = 0;
+      await this.server.streamGet(p, rest, data);
       this._reply(226, 'Transfer complete');
     } catch (e) {
       this._transferFailed(e);
