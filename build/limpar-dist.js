@@ -5,7 +5,7 @@ const fs = require('fs');
 const path = require('path');
 const { version } = require('../package.json');
 const RAIZ = path.join(__dirname, '..');
-const RE = /^Tele2Drive-(?:Public-)?(\d+\.\d+\.\d+)-/;
+const RE = /^TeleDrive-(?:Public-)?(\d+\.\d+\.\d+)-/;
 const LIXO = new Set(['win-unpacked', 'builder-debug.yml', 'latest.yml']);
 
 for (const sub of ['dist', 'dist-public']) {

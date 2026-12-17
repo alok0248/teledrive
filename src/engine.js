@@ -3,7 +3,7 @@
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
-const { IndexStore } = require('./index-store');
+const { IndexStore, norm } = require('./index-store');
 const { TelegramStorage } = require('./telegram');
 const { DriveServer } = require('./webdav');
 const { Mounter, winfspInstalled, freeLetters, limparCacheAntigo } = require('./mount');
@@ -13,6 +13,9 @@ const { importarConversas, mesclarIndices, migrarCategorias, reconciliarMensagen
 const { Pastas } = require('./pastas');
 const { Miniaturas } = require('./miniaturas');
 const cifra = require('./cifra');
+const { TransferManager } = require('./transfers');
+const { FtpServer, makePassword, publicUser } = require('./ftp');
+const os = require('os');
 
 function normalizaTelefone(p) {
   let s = String(p || '').trim();
@@ -57,6 +60,9 @@ class Engine {
     this._backingUp = false;
     this.index.onChange = () => { this._scheduleBackup(); this._emit(); };
     this.pastas = new Pastas(this);
+    this.transfers = new TransferManager({ engine: this, log: this.log });
+    this.ftp = null;         // FtpServer instance when running
+    this._ftpError = null;
   }
 
   /** Onde ficam os caches (padrão: pasta de dados; a pessoa pode escolher outro disco em Opções). */
@@ -64,6 +70,140 @@ class Engine {
   _limitePrevias() { const mb = this.config.cachePreviasMB; return mb === undefined || mb === null ? 1024 : Math.max(0, Number(mb) || 0); }
 
   async refreshLetters() { this._letters = await freeLetters(this.mounter.letter); this._emit(); return this._letters; }
+
+  // ----- transfer queue (the Transfers card) -----
+  enqueueUploads(paths, folder) { return this.transfers.addUploads(paths, folder); }
+  enqueueDownload(remote, dest) { return this.transfers.addDownload(remote, dest); }
+  transferAction(id, what) { return this.transfers.action(id, what); }
+  setTransfersConcurrency(n) {
+    this.transfers.setConcurrency(n);
+    this.config.transfersConcurrency = this.transfers.concurrency;
+    this.saveConfig(this.config);
+    return this.transfers.concurrency;
+  }
+  pauseAllTransfers() { if (this.server) this.server.pauseAll(); this.transfers.pauseAll(); this._emit(); }
+  resumeAllTransfers() { if (this.server) this.server.resumeAll(); this.transfers.resumeAll(); this._emit(); }
+  setActivityPaused(id, value) { if (this.server) this.server.setPaused(id, value); this._emit(); }
+  setPlaybackPriority(on) { this.config.playbackPriority = !!on; this.saveConfig(this.config); if (this.server) this.server.setPlaybackPriority(!!on); this._emit(); }
+
+  // ----- FTP (LAN access with per-user read/write permissions) -----
+  _ftpPort() { return Math.max(1, Math.min(65535, Math.round(Number(this.config.ftpPort) || 2121))); }
+  _ftpBind() { return this.config.ftpBind === '127.0.0.1' ? '127.0.0.1' : '0.0.0.0'; }
+
+  _ftpAddresses(port) {
+    const out = [];
+    const ifs = os.networkInterfaces();
+    for (const name of Object.keys(ifs)) {
+      for (const a of ifs[name] || []) {
+        if (a.family === 'IPv4' && !a.internal) out.push(`ftp://${a.address}:${port}`);
+      }
+    }
+    return out;
+  }
+
+  ftpInfo() {
+    return {
+      enabled: !!this.config.ftpEnabled,
+      running: !!this.ftp,
+      port: this._ftpPort(),
+      bind: this._ftpBind(),
+      error: this._ftpError || null,
+      users: (this.config.ftpUsers || []).map(publicUser),
+      sessions: this.ftp ? this.ftp.sessionsList() : [],
+      addresses: this._ftpAddresses(this._ftpPort()),
+    };
+  }
+
+  async startFtp() {
+    if (this.ftp) return this.ftpInfo();
+    if (!this.server || !this.token) { this._ftpError = 'Sign in to Telegram first.'; this._emit(); return this.ftpInfo(); }
+    this._ftpError = null;
+    const srv = new FtpServer({
+      port: this._ftpPort(), bindHost: this._ftpBind(), index: this.index,
+      davPort: this.server.port, token: this.token,
+      getUsers: () => this.config.ftpUsers || [],
+      log: this.log, onActivity: () => this._emit(),
+    });
+    try {
+      await srv.start();
+      this.ftp = srv;
+      this.log(`FTP server listening on ${this._ftpBind()}:${srv.port} (${(this.config.ftpUsers || []).length} user(s)).`);
+    } catch (e) {
+      this._ftpError = e.message;
+      this.log('FTP could not start:', e.message);
+    }
+    this._emit();
+    return this.ftpInfo();
+  }
+
+  stopFtp() {
+    if (this.ftp) { this.ftp.stop(); this.ftp = null; this.log('FTP server stopped.'); }
+    this._emit();
+  }
+
+  async setFtpConfig({ enabled, port, bind } = {}) {
+    if (port !== undefined) this.config.ftpPort = Math.max(1, Math.min(65535, Math.round(Number(port) || 2121)));
+    if (bind !== undefined) this.config.ftpBind = bind === '127.0.0.1' ? '127.0.0.1' : '0.0.0.0';
+    if (enabled !== undefined) this.config.ftpEnabled = !!enabled;
+    this.saveConfig(this.config);
+    this.stopFtp(); // apply new port/bind by restarting
+    if (this.config.ftpEnabled) await this.startFtp();
+    return this.ftpInfo();
+  }
+
+  ftpUsers() { return (this.config.ftpUsers || []).map(publicUser); }
+
+  ftpAddUser({ username, password, readOnly } = {}) {
+    const name = String(username || '').trim();
+    const pw = String(password || '');
+    if (!/^[A-Za-z0-9._-]{1,32}$/.test(name)) throw new Error('Username must be 1-32 characters: letters, numbers, dot, dash or underscore.');
+    if (pw.length < 4) throw new Error('The password must be at least 4 characters.');
+    const list = this.config.ftpUsers || [];
+    if (list.some((u) => String(u.username).toLowerCase() === name.toLowerCase())) throw new Error('That username already exists.');
+    const { salt, hash } = makePassword(pw);
+    const u = { id: crypto.randomBytes(6).toString('hex'), username: name, salt, hash, readOnly: !!readOnly, createdAt: Date.now() };
+    this.config.ftpUsers = [...list, u];
+    this.saveConfig(this.config);
+    this.log(`FTP user added: ${name}${readOnly ? ' (read-only)' : ''}.`);
+    this._emit();
+    return publicUser(u);
+  }
+
+  ftpRemoveUser(id) {
+    const list = this.config.ftpUsers || [];
+    const u = list.find((x) => x.id === id);
+    if (!u) return false;
+    this.config.ftpUsers = list.filter((x) => x.id !== id);
+    this.saveConfig(this.config);
+    // drop live sessions for that user
+    if (this.ftp) for (const s of this.ftp.sessionsList()) if (s.user === u.username) this.ftp.kick(s.id);
+    this.log(`FTP user removed: ${u.username}.`);
+    this._emit();
+    return true;
+  }
+
+  ftpUpdateUser(id, { username, password, readOnly } = {}) {
+    const list = this.config.ftpUsers || [];
+    const u = list.find((x) => x.id === id);
+    if (!u) throw new Error('User not found.');
+    if (username !== undefined) {
+      const name = String(username || '').trim();
+      if (!/^[A-Za-z0-9._-]{1,32}$/.test(name)) throw new Error('Username must be 1-32 characters.');
+      if (list.some((x) => x.id !== id && String(x.username).toLowerCase() === name.toLowerCase())) throw new Error('That username already exists.');
+      u.username = name;
+    }
+    if (password !== undefined && String(password) !== '') {
+      if (String(password).length < 4) throw new Error('The password must be at least 4 characters.');
+      const { salt, hash } = makePassword(password);
+      u.salt = salt; u.hash = hash;
+    }
+    if (readOnly !== undefined) u.readOnly = !!readOnly;
+    this.saveConfig(this.config);
+    this._emit();
+    return publicUser(u);
+  }
+
+  ftpKick(id) { return this.ftp ? this.ftp.kick(id) : false; }
 
   _emit() { clearTimeout(this._emitT); this._emitT = setTimeout(() => this.onState(this.state()), 100); }
 
@@ -95,6 +235,12 @@ class Engine {
       sync: this._syncInfo(),
       previas: this.tg && this.tg.previas ? this.tg.previas.info() : null,
       miniaturas: { ...this.miniaturas.info(), ligado: this.config.miniaturas !== false },
+      transfers: this.transfers.list(),
+      transfersConcurrency: this.transfers.concurrency,
+      transfersPaused: this.server ? this.server.isPaused() : false,
+      playbackPriority: this.config.playbackPriority !== false,
+      uploadHeld: this.server ? this.server.isUploadHeld() : false,
+      ftp: this.ftpInfo(),
     };
   }
 
@@ -354,7 +500,7 @@ class Engine {
     const ch = await comTempo(this.tg.ensureChannel(this.config.channel), 60000);
     if (ch.created) this.log('Private channel created:', ch.title);
     else this.log('Using channel:', ch.title || this.config.channel?.title);
-    this.config.channel = { id: ch.id, hash: ch.hash, title: ch.title || this.config.channel?.title || 'Tele2Drive' };
+    this.config.channel = { id: ch.id, hash: ch.hash, title: ch.title || this.config.channel?.title || 'TeleDrive' };
     this.saveConfig(this.config);
     await this._loadIndex(ch.created);
     this._carregarChave();
@@ -387,6 +533,111 @@ class Engine {
   }
 
   // ---------- Vários computadores: o índice no canal é mesclado com o local ----------
+  /**
+   * Snapshot a local file into the drive as a NEW file. Streams it straight to Telegram in the
+   * main channel (512 KB up-parts, files over 1.9 GB split into parts) and records it in the
+   * index, so it shows up on the mounted drive. Nothing on the drive is edited in place.
+   */
+  async backupFile(localPath, remotePath, onProgress) {
+    if (!this.tg || !this.tg.peer) throw new Error('Sign in to Telegram first.');
+    const st = fs.statSync(localPath);
+    if (!st.isFile()) throw new Error('Not a file: ' + localPath);
+    if (!st.size) throw new Error('Refusing to back up an empty file.');
+    const p = norm(remotePath);
+    if (p === '/') throw new Error('The backup path must be a file below the root.');
+
+    const size = st.size;
+    const PART_SIZE = 1900 * 1024 * 1024;   // Telegram's per-message ceiling is 2 GB
+    const nPartes = Math.max(1, Math.ceil(size / PART_SIZE));
+    const base = path.posix.basename(p);
+    const parts = [];
+    const fd = fs.openSync(localPath, 'r');
+    try {
+      const CHUNK = 512 * 1024;
+      const buf = Buffer.allocUnsafe(CHUNK);
+      for (let i = 0; i < nPartes; i++) {
+        const start = i * PART_SIZE;
+        const tam = Math.min(PART_SIZE, size - start);
+        const multi = nPartes > 1;
+        const nome = multi ? `${base}.parte${String(i + 1).padStart(3, '0')}` : base;
+        const envio = this.tg.novoEnvio({ nome, tamanho: tam, onProgress });
+        let lido = 0;
+        while (lido < tam) {
+          const n = fs.readSync(fd, buf, 0, Math.min(CHUNK, tam - lido), start + lido);
+          if (!n) break;
+          await envio.escrever(buf.subarray(0, n));
+          lido += n;
+        }
+        const r = await envio.concluir(`📁 ${p}${multi ? ` (part ${i + 1}/${nPartes})` : ''}`);
+        parts.push({ msgId: r.msgId, size: r.size });
+      }
+    } finally {
+      fs.closeSync(fd);
+    }
+    this.index.mkdirp(path.posix.dirname(p), true);
+    this.index.putFile(p, { size, parts, mtime: Date.now() });
+    this.index.saveNow();
+    this.index.changed();
+    this.log(`Backed up ${p} (${(size / 1048576).toFixed(1)} MB) to Telegram.`);
+    return { path: p, size, parts: parts.length, msgIds: parts.map((x) => x.msgId) };
+  }
+
+  /** Files under a drive folder, newest first (for the Backup page). */
+  listBackups(folder) {
+    const dir = norm(folder || '/');
+    const items = this.index.list(dir)
+      .filter((n) => n.type === 'file')
+      .map((n) => ({ path: n.path, size: n.size || 0, mtime: n.mtime || 0 }));
+    items.sort((a, b) => b.mtime - a.mtime);
+    return { folder: dir, items };
+  }
+
+  /** Download a file from the drive back to a local path (restoring a backup). */
+  async downloadFile(remotePath, localPath, onProgress) {
+    if (!this.tg || !this.tg.peer) throw new Error('Sign in to Telegram first.');
+    const p = norm(remotePath);
+    const node = this.index.get(p);
+    if (!node || node.type !== 'file') throw new Error('Not a file in the drive: ' + p);
+    fs.mkdirSync(path.dirname(localPath), { recursive: true });
+    const fd = fs.openSync(localPath, 'w');
+    let written = 0;
+    try {
+      for (const part of node.parts || []) {
+        for await (const buf of this.tg.readRange(part, 0, part.size - 1)) {
+          fs.writeSync(fd, buf);
+          written += buf.length;
+          if (onProgress) onProgress(written);
+        }
+      }
+    } finally {
+      fs.closeSync(fd);
+    }
+    return { path: p, size: written, local: localPath };
+  }
+
+  /** Keep only the newest `keep` files named <base>-<digits><ext> in a folder. */
+  async retainBackups(folder, base, ext, keep) {
+    keep = Number(keep) || 0;
+    if (keep <= 0) return { removed: 0 };
+    const dir = norm(folder || '/');
+    const esc = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const re = new RegExp('^' + esc(base) + '-\\d{8,20}' + esc(ext) + '$');
+    const files = this.index.list(dir)
+      .filter((n) => n.type === 'file' && re.test(path.posix.basename(n.path)))
+      .sort((a, b) => (b.mtime || 0) - (a.mtime || 0));
+    const remove = files.slice(keep);
+    if (!remove.length) return { removed: 0 };
+    const ids = [];
+    for (const f of remove) {
+      for (const part of f.parts || []) ids.push(part.msgId);
+      this.index.remove(f.path);
+    }
+    this.index.saveNow();
+    this.index.changed();
+    try { await this.tg.deleteMessages(ids, null); } catch { /* messages may already be gone */ }
+    return { removed: remove.length };
+  }
+
   _arqBase() { return path.join(this.dataDir, 'indice-base.json'); }
   _lerBase() { try { return JSON.parse(fs.readFileSync(this._arqBase(), 'utf8')); } catch { return null; } }
   _gravarBase(json) { try { fs.writeFileSync(this._arqBase(), JSON.stringify(json)); } catch {} }
@@ -589,10 +840,12 @@ class Engine {
     const pa = this.pastas;
     this.server = new DriveServer({
       index: this.index, storage: this.tg, token: this.token, log: this.log, onActivity: () => this._emit(),
+      playbackPriority: this.config.playbackPriority !== false,
       ganchos: { chaveCifra: () => (this.config.cifrar && this.tg && this.tg.chave) || null, podeAbrirCifrado: () => !!(this.tg && this.tg.chave), canalPara: (p) => pa.canalPara(p), aoCriarPasta: (p) => pa.aoCriarPasta(p), aoMover: (a, b, c) => pa.aoMover(a, b, c), antesDeApagar: (p) => pa.antesDeApagar(p), aoListar: (arqs) => { if (this.tg) this.tg.preaquecer(arqs); this.miniaturas.priorizar(arqs); } },
     });
     await this.server.listen(0);
     this.log('Local server ready on port', this.server.port);
+    if (this.config.ftpEnabled) this.startFtp().catch(() => {});
   }
 
   async mount(letter) {
@@ -605,7 +858,7 @@ class Engine {
       const pref = this.config.letter || 'T';
       if (!livres.includes(pref) && livres.length) { this.config.letter = livres.includes('T') ? 'T' : livres[livres.length - 1]; this.saveConfig(this.config); }
     }
-    const r = await this.mounter.mount({ letter: this.config.letter || 'T', port: this.server.port, token: this.token, label: 'Tele2Drive', cacheSizeGB: this.config.cacheSizeGB, comCache: this.config.modoEnvio === 'cache' });
+    const r = await this.mounter.mount({ letter: this.config.letter || 'T', port: this.server.port, token: this.token, label: 'TeleDrive', cacheSizeGB: this.config.cacheSizeGB, comCache: this.config.modoEnvio === 'cache', transfers: this.config.transfersConcurrency || 2 });
     this.status = 'montado';
     if (r.mode === 'rclone' && this.config.miniaturas !== false) this.miniaturas.iniciar();
     this._limparDisco(r.mode === 'rclone' && this.config.modoEnvio === 'cache');
@@ -750,6 +1003,7 @@ class Engine {
     await this.mounter.unmount().catch(() => {});
     if (this.index.rev && this._backupTimer) { clearTimeout(this._backupTimer); this._backupTimer = null; await this.backupNow().catch(() => {}); }
     try { this.index.saveNow(); } catch {}
+    this.stopFtp();
     if (this.server) { await this.server.close(); this.server = null; }
     if (this.status === 'montado') this.status = 'conectado';
   }

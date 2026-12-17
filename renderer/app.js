@@ -1,4 +1,4 @@
-// Tele2Drive interface (no Node: only window.api via preload)
+// TeleDrive interface (no Node: only window.api via preload)
 const $ = (id) => document.getElementById(id);
 const api = window.api;
 let estado = null;
@@ -13,6 +13,13 @@ const fmt = (b) => {
   const i = Math.min(Math.floor(Math.log(b) / Math.log(1024)), u.length - 1);
   return (b / 1024 ** i).toFixed(i ? 1 : 0) + ' ' + u[i];
 };
+const fmtEta = (s) => {
+  if (!s || !isFinite(s) || s <= 0) return '';
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = Math.round(s % 60);
+  return h ? `${h}h ${m}m` : m ? `${m}m ${sec}s` : `${sec}s`;
+};
+const _spCache = new Map();   // per-item speed sampling for mount-driven activity
+const _ftpSp = new Map();     // per-session speed sampling for FTP connections
 
 function toast(msg, erro) {
   const t = $('toast');
@@ -76,14 +83,15 @@ function render(s) {
     if (s.status === 'aguardando-qr') qrPedido = true;
   } else {
     qrPedido = false;
-    mostrar({ unidade: 'telaUnidade', sync: 'telaSync', opcoes: 'telaOpcoes', registro: 'telaRegistro' }[telaAtual]);
+    mostrar({ unidade: 'telaUnidade', sync: 'telaSync', backup: 'telaBackup', ftp: 'telaFtp', opcoes: 'telaOpcoes', registro: 'telaRegistro' }[telaAtual]);
     renderSync(s.sync);
+    renderFtp(s.ftp);
   }
 
   // drive panel
   const m = s.mounted;
   $('disco').classList.toggle('montado', !!m);
-  $('discoTitulo').textContent = m ? `Tele2Drive (${m.letter}:)` : 'Tele2Drive';
+  $('discoTitulo').textContent = m ? `TeleDrive (${m.letter}:)` : 'TeleDrive';
   $('discoSub').textContent = m ? 'Mounted — open it in File Explorer like a normal drive' : (logado ? 'Ready to mount' : 'Disconnected');
   $('discoUso').textContent = `${fmt(s.stats.bytes)} used · unlimited space`;
   $('btMontar').classList.toggle('oculto', !!m);
@@ -112,7 +120,12 @@ function render(s) {
   renderCifra(s.cifra);
   renderChave(s.apiKey);
 
+  renderTransfers(s.transfers || []);
+  const pa = $('trPauseAll'), ra = $('trResumeAll');
+  if (pa) pa.disabled = !!s.transfersPaused;
+  if (ra) ra.disabled = !s.transfersPaused;
   const at = $('atividade');
+  const TYPE_LABEL = { enviando: 'Uploading', baixando: 'Downloading', recebendo: 'Downloading' };
   if (!s.activity.length) at.innerHTML = '<p class="vazio">No transfers right now.</p>';
   else {
     at.innerHTML = '';
@@ -120,10 +133,29 @@ function render(s) {
       const pct = a.total ? Math.min(100, (a.done / a.total) * 100) : 0;
       const el = document.createElement('div');
       el.className = 'item';
-      el.innerHTML = `<span class="tipo"></span><span class="nome"></span><span></span><div class="barra"><i style="width:${pct.toFixed(1)}%"></i></div>`;
-      el.children[0].textContent = a.type;
+      el.innerHTML = '<span class="tipo"></span><span class="nome"></span><span></span>';
+      el.children[0].textContent = TYPE_LABEL[a.type] || a.type;
       el.children[1].textContent = a.name;
-      el.children[2].textContent = a.total ? `${fmt(a.done)} / ${fmt(a.total)}` : fmt(a.done);
+      const now = Date.now();
+      const key = a.type + ':' + a.name;
+      const prev = _spCache.get(key);
+      let spd = 0;
+      if (prev && now > prev.at) spd = Math.max(0, (a.done - prev.done) / ((now - prev.at) / 1000));
+      _spCache.set(key, { done: a.done, at: now });
+      const eta = (a.total && spd > 0 && a.done < a.total) ? (a.total - a.done) / spd : 0;
+      const extra = (spd > 0 ? ` \u00b7 ${fmt(spd)}/s` : '') + (eta > 0 ? ` \u00b7 ETA ${fmtEta(eta)}` : '');
+      el.children[2].textContent = (a.total ? `${fmt(a.done)} / ${fmt(a.total)}` : fmt(a.done)) + extra;
+      if (a.type === 'enviando' || a.type === 'baixando') {
+        const pb = document.createElement('button');
+        pb.className = 'sec';
+        pb.style.padding = '2px 8px'; pb.style.marginLeft = '8px'; pb.style.fontSize = '12px';
+        pb.textContent = a.paused ? 'Resume' : 'Pause';
+        pb.onclick = () => api.atividadeAcao(a.id, a.paused ? 'resume' : 'pause');
+        el.children[2].appendChild(pb);
+      }
+      const bar = document.createElement('div'); bar.className = 'barra';
+      const fill = document.createElement('i'); fill.style.width = pct.toFixed(1) + '%';
+      bar.appendChild(fill); el.appendChild(bar);
       at.appendChild(el);
     }
   }
@@ -139,6 +171,7 @@ document.querySelectorAll('.nav').forEach((b) => b.addEventListener('click', asy
   telaAtual = b.dataset.tela;
   if (telaAtual === 'opcoes') carregarOpcoes();
   if (telaAtual === 'sync' && !conversas) carregarConversas();
+  if (telaAtual === 'backup') bkCarregarLista();
   if (estado) render(estado);
 }));
 
@@ -199,6 +232,8 @@ async function carregarOpcoes() {
   $('optAutoMount').checked = o.autoMount;
   $('optAutoStart').checked = o.autoStart;
   $('optCache').value = o.cacheSizeGB;
+  $('optTransfers').value = o.transferConcurrency || 2;
+  $('optPlayback').checked = o.playbackPriority;
   $('optMiniaturas').checked = o.miniaturas;
   document.querySelectorAll('input[name=modoEnvio]').forEach((r) => { r.checked = r.value === o.modoEnvio; });
   const sel = $('optPrevias');
@@ -214,7 +249,7 @@ $('btPastaCache').onclick = async () => {
 };
 $('btPastaPadrao').onclick = () => { pastaCacheEscolhida = ''; $('infoPastaCache').textContent = 'Default folder (click Save)'; };
 $('btSalvarOpc').onclick = async () => {
-  const o = { autoMount: $('optAutoMount').checked, autoStart: $('optAutoStart').checked, cacheSizeGB: Number($('optCache').value), miniaturas: $('optMiniaturas').checked, modoEnvio: modoEscolhido(), cachePreviasMB: Number($('optPrevias').value) };
+  const o = { autoMount: $('optAutoMount').checked, autoStart: $('optAutoStart').checked, cacheSizeGB: Number($('optCache').value), transfersConcurrency: Number($('optTransfers').value), playbackPriority: $('optPlayback').checked, miniaturas: $('optMiniaturas').checked, modoEnvio: modoEscolhido(), cachePreviasMB: Number($('optPrevias').value) };
   if (pastaCacheEscolhida !== undefined) o.pastaCache = pastaCacheEscolhida;
   const r = await chamar($('btSalvarOpc'), 'salvarOpcoes', o);
   if (!r) return;
@@ -231,7 +266,7 @@ function renderChave(k) {
     : 'No app key yet: enter your own below to be able to sign in.';
   $('chaveIntro').textContent = k.source === 'none'
     ? 'This build does not include an app key. Register your own at my.telegram.org (API development tools) and paste api_id and api_hash below.'
-    : 'Tele2Drive talks to Telegram with an app key (api_id and api_hash) registered at my.telegram.org. This build ships with one; you can use your own instead.';
+    : 'TeleDrive talks to Telegram with an app key (api_id and api_hash) registered at my.telegram.org. This build ships with one; you can use your own instead.';
   $('chaveDetalhes').open = k.source !== 'builtin';
   $('btLimparChave').disabled = k.source !== 'user';
 }
@@ -312,6 +347,187 @@ $('btCifraTrocar').onclick = async () => {
 };
 $('btBackup').onclick = async () => { if (await chamar($('btBackup'), 'backup')) toast('Index saved to the channel.'); };
 $('btDados').onclick = () => api.abrirDados();
+
+// ---------- backup ----------
+let arquivoBackup = null;
+api.aoBackupProgress((p) => {
+  if (!p) return;
+  const bar = $('bkBarra'); if (bar) bar.classList.remove('oculto');
+  const st = $('bkStatus');
+  if (st) st.textContent = `${p.label === 'restore' ? 'Restoring' : 'Backing up'}\u2026 ${fmt(p.done)}`;
+});
+const bkPararBarra = () => $('bkBarra').classList.add('oculto');
+async function bkCarregarLista() {
+  const el = $('bkLista');
+  el.innerHTML = '<p class="vazio">Loading\u2026</p>';
+  const r = await chamar(null, 'listarBackups', $('bkPasta').value || '/Backups');
+  if (!r) { el.innerHTML = '<p class="vazio">Could not load backups.</p>'; return; }
+  if (!r.items.length) { el.innerHTML = '<p class="vazio">No backups in this folder yet.</p>'; return; }
+  el.innerHTML = '';
+  for (const it of r.items) {
+    const row = document.createElement('div');
+    row.className = 'conv';
+    row.innerHTML = '<span class="t"></span><span class="tag"></span>';
+    row.querySelector('.t').textContent = it.path.slice(1);
+    row.querySelector('.tag').textContent = `${fmt(it.size)}${it.mtime ? ' \u00b7 ' + new Date(it.mtime).toLocaleDateString('en-US') : ''}`;
+    const b = document.createElement('button');
+    b.className = 'sec'; b.textContent = 'Restore...';
+    b.onclick = async () => {
+      b.disabled = true;
+      const res = await chamar(b, 'restaurarBackup', it.path);
+      b.disabled = false; bkPararBarra();
+      if (res) toast(`Restored to ${res.local}`);
+    };
+    row.appendChild(b);
+    el.appendChild(row);
+  }
+}
+$('bkEscolher').onclick = async () => {
+  const p = await chamar($('bkEscolher'), 'escolherArquivoBackup');
+  if (p) { arquivoBackup = p; $('bkArquivo').value = p; $('bkStatus').textContent = ''; }
+};
+$('bkEnviar').onclick = async () => {
+  if (!arquivoBackup) return toast('Choose a file first.', true);
+  $('bkStatus').textContent = 'Backing up\u2026';
+  const r = await chamar($('bkEnviar'), 'backupArquivo', arquivoBackup, $('bkPasta').value, Number($('bkRetain').value) || 0);
+  bkPararBarra();
+  if (r) {
+    const warn = r.consistent === false ? ` - copied as-is${r.note ? ': ' + r.note : ''}` : '';
+    $('bkStatus').textContent = `Done: ${r.path} (${fmt(r.size)}, ${r.parts} part(s))${r.pruned ? `, pruned ${r.pruned}` : ''}${warn}`;
+    toast('Backed up to the drive.');
+    bkCarregarLista();
+  } else { $('bkStatus').textContent = ''; }
+};
+$('bkAtualizar').onclick = () => bkCarregarLista();
+
+// ---------- transfer queue (uploads / restores) ----------
+function renderTransfers(list) {
+  const el = $('transfers');
+  if (!el) return;
+  if (!list || !list.length) { el.innerHTML = ''; return; }
+  el.innerHTML = '';
+  for (const t of list) {
+    const row = document.createElement('div'); row.className = 'tritem';
+    const top = document.createElement('div'); top.className = 'top';
+    const type = document.createElement('span'); type.className = 'tipo'; type.textContent = t.dir === 'down' ? 'Download' : 'Upload';
+    const name = document.createElement('span'); name.className = 'nome'; name.textContent = t.name;
+    const sp = t.status === 'done' ? '' : (t.speed ? ` \u00b7 ${fmt(t.speed)}/s` : '');
+    const eta = (t.status === 'active' && t.eta) ? ` \u00b7 ETA ${fmtEta(t.eta)}` : '';
+    const status = t.status === 'error' ? `error: ${t.error || ''}` : t.status;
+    const meta = document.createElement('span'); meta.className = 'meta';
+    meta.textContent = `${fmt(t.done)}${t.size ? ' / ' + fmt(t.size) : ''}${sp}${eta} \u00b7 ${status}`;
+    top.appendChild(type); top.appendChild(name); top.appendChild(meta);
+    const btns = document.createElement('span'); btns.className = 'trbtns';
+    const mk = (label, action) => { const b = document.createElement('button'); b.className = 'sec'; b.textContent = label; b.onclick = () => api.transferAcao(t.id, action); return b; };
+    if (t.status === 'active') btns.appendChild(mk('Pause', 'pause'));
+    if (t.status === 'paused') btns.appendChild(mk('Resume', 'resume'));
+    if (t.status === 'active' || t.status === 'paused' || t.status === 'queued') btns.appendChild(mk('Stop', 'stop'));
+    if (t.status === 'done') btns.appendChild(mk('Delete from drive', 'delete'));
+    if (t.status === 'done' || t.status === 'error' || t.status === 'canceled') btns.appendChild(mk('Remove', 'remove'));
+    top.appendChild(btns);
+    const bar = document.createElement('div'); bar.className = 'barra';
+    const fill = document.createElement('i'); fill.style.width = (t.size ? Math.min(100, (t.done / t.size) * 100) : 0).toFixed(1) + '%';
+    bar.appendChild(fill);
+    row.appendChild(top); row.appendChild(bar);
+    el.appendChild(row);
+  }
+}
+// (Uploads at a time is configured in Options.)
+$('trPauseAll').onclick = () => api.pausarTudo();
+$('trResumeAll').onclick = () => api.retomarTudo();
+
+// ---------- network access (FTP) ----------
+function renderFtp(f) {
+  if (!f) return;
+  const on = $('ftpOn');
+  if (on && document.activeElement !== on) on.checked = !!f.enabled;
+  const portEl = $('ftpPort');
+  if (portEl && document.activeElement !== portEl) portEl.value = f.port;
+  const bindEl = $('ftpBind');
+  if (bindEl && document.activeElement !== bindEl) bindEl.value = f.bind;
+  $('ftpStatus').textContent = f.running
+    ? `Running on port ${f.port} (${f.bind === '127.0.0.1' ? 'this computer only' : 'all interfaces'}). ${f.sessions.length} connection(s) open.`
+    : f.enabled ? (f.error ? `Could not start: ${f.error}` : 'Starting...') : 'Stopped.';
+
+  const ae = $('ftpEnderecos');
+  const asig = JSON.stringify([f.running, f.addresses]);
+  if (ae.dataset.sig !== asig) {
+    ae.dataset.sig = asig;
+    if (!f.running) ae.innerHTML = '<p class="vazio">Turn on the FTP server to see the addresses.</p>';
+    else if (!f.addresses.length) ae.innerHTML = '<p class="vazio">No network interface found. Are you connected to a network?</p>';
+    else {
+      ae.innerHTML = '';
+      for (const a of f.addresses) {
+        const row = document.createElement('div'); row.className = 'conv';
+        const t = document.createElement('span'); t.className = 't'; t.textContent = a;
+        const c = document.createElement('button'); c.className = 'sec'; c.textContent = 'Copy';
+        c.onclick = () => { (navigator.clipboard ? navigator.clipboard.writeText(a) : Promise.reject()).then(() => toast('Copied: ' + a)).catch(() => toast(a)); };
+        row.appendChild(t); row.appendChild(c); ae.appendChild(row);
+      }
+    }
+  }
+
+  const ue = $('ftpUsuarios');
+  const usig = JSON.stringify((f.users || []).map((u) => [u.id, u.username, u.readOnly]));
+  if (ue.dataset.sig !== usig) {
+    ue.dataset.sig = usig;
+    const users = f.users || [];
+    if (!users.length) ue.innerHTML = '<p class="vazio">No users yet. Add one above.</p>';
+    else {
+      ue.innerHTML = '';
+      for (const u of users) {
+        const row = document.createElement('div'); row.className = 'conv';
+        const t = document.createElement('span'); t.className = 't'; t.textContent = u.username;
+        const tag = document.createElement('span'); tag.className = 'tag'; tag.textContent = u.readOnly ? 'read-only' : 'read & write';
+        const ro = document.createElement('button'); ro.className = 'sec'; ro.textContent = u.readOnly ? 'Allow writing' : 'Make read-only';
+        ro.onclick = async () => { if (await chamar(ro, 'ftpAtualizarUsuario', u.id, { readOnly: !u.readOnly })) toast('Updated.'); };
+        const rp = document.createElement('button'); rp.className = 'sec'; rp.textContent = 'Change password';
+        rp.onclick = async () => { const p = prompt(`New password for "${u.username}" (at least 4 characters):`); if (!p) return; if (await chamar(rp, 'ftpAtualizarUsuario', u.id, { password: p })) toast('Password changed.'); };
+        const del = document.createElement('button'); del.className = 'perigo'; del.textContent = 'Delete';
+        del.onclick = async () => { if (!confirm(`Delete user "${u.username}"?`)) return; if (await chamar(del, 'ftpRemoverUsuario', u.id)) toast('User deleted.'); };
+        row.appendChild(t); row.appendChild(tag); row.appendChild(ro); row.appendChild(rp); row.appendChild(del);
+        ue.appendChild(row);
+      }
+    }
+  }
+
+  const se = $('ftpSessoes');
+  const sessions = f.sessions || [];
+  const now = Date.now();
+  if (!sessions.length) { se.innerHTML = '<p class="vazio">No one connected.</p>'; _ftpSp.clear(); }
+  else {
+    se.innerHTML = '';
+    const OP = { download: 'Downloading', upload: 'Uploading', list: 'Listing', idle: 'Idle' };
+    for (const s of sessions) {
+      const prev = _ftpSp.get(s.id);
+      let spd = 0;
+      if (prev && now > prev.at && s.bytes >= prev.bytes) spd = Math.max(0, (s.bytes - prev.bytes) / ((now - prev.at) / 1000));
+      _ftpSp.set(s.id, { bytes: s.bytes, at: now });
+      const row = document.createElement('div'); row.className = 'conv';
+      const t = document.createElement('span'); t.className = 't'; t.textContent = `${s.user || '?'} @ ${s.ip}`;
+      const what = s.op === 'idle' ? 'Idle' : `${OP[s.op] || s.op} ${s.path || ''}`;
+      const extra = (s.op !== 'idle' && s.bytes ? ` · ${fmt(s.bytes)}${spd > 0 ? ` (${fmt(spd)}/s)` : ''}` : '');
+      const tag = document.createElement('span'); tag.className = 'tag'; tag.textContent = what + extra;
+      const k = document.createElement('button'); k.className = 'sec'; k.textContent = 'Disconnect';
+      k.onclick = async () => { if (await chamar(k, 'ftpDesconectar', s.id)) toast('Disconnected.'); };
+      row.appendChild(t); row.appendChild(tag); row.appendChild(k);
+      se.appendChild(row);
+    }
+  }
+}
+$('ftpSalvar').onclick = async () => {
+  const o = { enabled: $('ftpOn').checked, port: Number($('ftpPort').value), bind: $('ftpBind').value };
+  const r = await chamar($('ftpSalvar'), 'ftpConfig', o);
+  if (r) { toast(r.running ? `FTP running on port ${r.port}.` : (o.enabled ? 'FTP could not start.' : 'FTP stopped.'), o.enabled && !r.running); renderFtp(r); }
+};
+$('ftpAddUser').onclick = async () => {
+  const username = $('ftpNovoUser').value.trim();
+  const password = $('ftpNovaSenha').value;
+  const readOnly = $('ftpNovaPerm').value === 'ro';
+  if (!username || password.length < 4) return toast('Enter a username and a password with at least 4 characters.', true);
+  const r = await chamar($('ftpAddUser'), 'ftpAdicionarUsuario', { username, password, readOnly });
+  if (r) { $('ftpNovoUser').value = ''; $('ftpNovaSenha').value = ''; toast('User added.'); }
+};
 $('btLimparPrevias').onclick = async () => { if (await chamar($('btLimparPrevias'), 'limparPrevias')) toast('Read cache cleared.'); };
 $('btSair').onclick = async () => {
   if (!confirm('Sign out? The drive will be unmounted. The files stay in the Telegram channel.')) return;

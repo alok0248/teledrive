@@ -1,10 +1,12 @@
 {
-  "name": "tele2drive",
-  "version": "0.11.1",
-  "description": "Tele2Drive - use Telegram as an unlimited drive on Windows",
+  "name": "teledrive",
+  "version": "0.0.6",
+  "description": "TeleDrive - use Telegram as an unlimited drive on Windows",
   "main": "main.js",
-  "author": "dimzfrantic",
+  "author": "TeleDrive",
   "license": "SEE LICENSE IN LICENSE",
+  "homepage": "https://github.com/alok0248/teledrive",
+  "repository": { "type": "git", "url": "https://github.com/alok0248/teledrive.git" },
   "private": true,
   "scripts": {
     "start": "electron .",
@@ -12,13 +14,13 @@
     "test:ui": "electron build/verify-login-flow.js && electron build/verify-update-banner.js",
     "dist": "npm run dist:personal && npm run dist:public",
     "clean": "node build/limpar.js",
-    "dist:personal": "node build/limpar-dist.js && electron-builder --win nsis portable && node build/limpar-dist.js && node build/limpar.js",
-    "dist:public": "node build/limpar-dist.js && electron-builder --win nsis portable --config build/public.config.js && node build/limpar-dist.js && node build/limpar.js"
+    "dist:personal": "node build/limpar-dist.js && electron-builder --win nsis portable --publish never && node build/limpar-dist.js && node build/limpar.js",
+    "dist:public": "node build/limpar-dist.js && electron-builder --win nsis portable --config build/public.config.js --publish never && node build/limpar-dist.js && node build/limpar.js"
   },
   "build": {
-    "appId": "com.dimzfrantic.tele2drive",
-    "productName": "Tele2Drive",
-    "copyright": "Modified by dimzfrantic - based on Xerife TeleDisco by Xerife Tech",
+    "appId": "com.teledrive.app",
+    "productName": "TeleDrive",
+    "copyright": "headhuntrr - Based on dimzfrantic -> Xerife TeleDisco",
     "files": [
       "main.js",
       "preload.js",
@@ -56,11 +58,11 @@
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "Tele2Drive",
-      "artifactName": "Tele2Drive-${version}-setup.${ext}"
+      "shortcutName": "TeleDrive",
+      "artifactName": "TeleDrive-${version}-setup.${ext}"
     },
     "portable": {
-      "artifactName": "Tele2Drive-${version}-portable.${ext}"
+      "artifactName": "TeleDrive-${version}-portable.${ext}"
     }
   },
   "dependencies": {

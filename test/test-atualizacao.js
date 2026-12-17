@@ -42,7 +42,7 @@ assert.strictEqual(A.precisaChecar({ checadoEm: agora - 1000 }, agora, 500), tru
 ok('precisaChecar: no cache -> check, fresh -> skip, 1h -> check again', true);
 
 // --- avaliar ---------------------------------------------------------------------------------
-const cache = { tag: 'v0.11.0', url: 'https://github.com/dimzfrantic/Tele2Drive/releases/tag/v0.11.0' };
+const cache = { tag: 'v0.11.0', url: 'https://github.com/headhuntrr/Tele2Drive/releases/tag/v0.11.0' };
 assert.deepStrictEqual(
   A.avaliar({ atual: '0.10.0', cache }),
   { versao: '0.11.0', url: cache.url },

@@ -28,7 +28,7 @@ class DriveServer {
    * @param {string} [o.tmpDir] (não usado: o envio é direto, sem arquivo temporário)
    * @param {string} [o.token]  token Bearer exigido (rclone envia)
    */
-  constructor({ index, storage, tmpDir, token, log, onActivity, ganchos }) {
+  constructor({ index, storage, tmpDir, token, log, onActivity, ganchos, playbackPriority }) {
     this.index = index;
     this.ganchos = ganchos || {}; // canalPara, aoCriarPasta, aoMover, antesDeApagar (pastas = canais)
     this.storage = storage;
@@ -38,6 +38,10 @@ class DriveServer {
     this.server = null;
     this.port = 0;
     this.carenciaApagar = 2 * 60 * 1000; // versão antiga de um arquivo substituído: apaga depois de 2 min
+    this.paused = false;
+    this.uploadHold = false;                              // true while a video is streaming (uploads paused)
+    this.playbackPriority = playbackPriority !== false;   // give playback priority over uploads
+    this._holdTimer = null;
     this.active = new Map(); // id -> {type, name, done, total}
   }
 
@@ -64,12 +68,41 @@ class DriveServer {
 
   _track(type, name, total) {
     const id = crypto.randomBytes(4).toString('hex');
-    const t = { id, type, name, done: 0, total, started: Date.now() };
+    const t = { id, type, name, done: 0, total, started: Date.now(), paused: !!this.paused };
     this.active.set(id, t);
+    this._recomputeHold();
     this.onActivity();
     return t;
   }
-  _untrack(t) { this.active.delete(t.id); this.onActivity(); }
+  _untrack(t) { this.active.delete(t.id); this._recomputeHold(); this.onActivity(); }
+
+  // Pause/resume transfers. A paused transfer stops sending chunks, which back-pressures the
+  // writer (rclone), so the copy on the mounted drive waits too until it is resumed.
+  pauseAll() { this.paused = true; for (const t of this.active.values()) t.paused = true; this.onActivity(); }
+  resumeAll() { this.paused = false; for (const t of this.active.values()) t.paused = false; this.onActivity(); }
+  setPaused(id, value) { const t = this.active.get(id); if (!t) return false; t.paused = !!value; this.onActivity(); return true; }
+  isPaused() { return !!this.paused; }
+  setPlaybackPriority(on) { this.playbackPriority = !!on; this._recomputeHold(); this.onActivity(); }
+  isUploadHeld() { return !!this.uploadHold; }
+
+  /** Hold uploads while a real download (video streaming) is active; release after a short grace. */
+  _recomputeHold() {
+    if (!this.playbackPriority) { this.uploadHold = false; return; }
+    const playing = [...this.active.values()].some((a) => a.type === 'baixando' && (a.total || 0) >= 4 * 1024 * 1024);
+    if (playing) {
+      if (this._holdTimer) { clearTimeout(this._holdTimer); this._holdTimer = null; }
+      this.uploadHold = true;
+    } else if (this.uploadHold && !this._holdTimer) {
+      this._holdTimer = setTimeout(() => { this._holdTimer = null; this.uploadHold = false; this.onActivity(); }, 4000);
+      if (this._holdTimer.unref) this._holdTimer.unref();
+    }
+  }
+
+  async _waitTurn(t, isUpload) {
+    while (((this.paused || (t && t.paused)) || (isUpload && this.uploadHold)) && !(t && t.__closed)) {
+      await new Promise((r) => setTimeout(r, 200));
+    }
+  }
 
   _pathOf(req) {
     const u = new URL(req.url, 'http://x');
@@ -111,7 +144,7 @@ class DriveServer {
     const isDir = node.type === 'dir';
     const mtime = new Date(node.mtime || Date.now()).toUTCString();
     const ctime = new Date(node.ctime || node.mtime || Date.now()).toISOString();
-    const name = node.path === '/' ? 'Tele2Drive' : baseOf(node.path);
+    const name = node.path === '/' ? 'TeleDrive' : baseOf(node.path);
     let props = `<D:displayname>${esc(name)}</D:displayname><D:getlastmodified>${mtime}</D:getlastmodified><D:creationdate>${ctime}</D:creationdate>`;
     if (isDir) {
       props += '<D:resourcetype><D:collection/></D:resourcetype>';
@@ -193,7 +226,7 @@ class DriveServer {
 
     const t = this._track('baixando', baseOf(node.path), end - start + 1);
     let aborted = false;
-    res.on('close', () => { aborted = true; });
+    res.on('close', () => { aborted = true; if (t) t.__closed = true; });
     try {
       let partStart = 0;
       for (const part of node.parts) {
@@ -203,6 +236,7 @@ class DriveServer {
           const e = Math.min(end, partEnd) - partStart;
           for await (const buf of this.storage.readRange(part, s, e)) {
             if (aborted) break;
+            await this._waitTurn(t);
             t.done += buf.length;
             if (Date.now() - (t.aviso || 0) > 1000) { t.aviso = Date.now(); this.onActivity(); }
             if (!res.write(buf)) await new Promise((r) => { const ok = () => { res.off('drain', ok); res.off('close', ok); r(); }; res.on('drain', ok); res.on('close', ok); });
@@ -261,7 +295,7 @@ class DriveServer {
       };
       const fechar = async () => {
         const i = parts.length;
-        const caption = chave ? '🔒 Tele2Drive (encrypted file)' : `📁 ${p}${nPartes > 1 || (nPartes === null && i > 0) ? ` (part ${i + 1}${nPartes ? '/' + nPartes : ''})` : ''}`;
+        const caption = chave ? '🔒 TeleDrive (encrypted file)' : `📁 ${p}${nPartes > 1 || (nPartes === null && i > 0) ? ` (part ${i + 1}${nPartes ? '/' + nPartes : ''})` : ''}`;
         const r = await envio.concluir(caption);
         enviadoAntes += r.size;
         const x = ref ? { msgId: r.msgId, size: r.size, chat: ref, dono: true } : { msgId: r.msgId, size: r.size };
@@ -270,10 +304,11 @@ class DriveServer {
         envio = null;
       };
       let fim = false;
-      req.on('aborted', () => { fim = true; });
+      req.on('aborted', () => { fim = true; if (t) t.__closed = true; });
       for await (let chunk of req) {
         while (chunk.length) {
           if (!envio) abrir();
+          await this._waitTurn(t, true);
           const take = Math.min(chunk.length, PART_SIZE - noEnvio);
           await envio.escrever(chunk.subarray(0, take));
           noEnvio += take;

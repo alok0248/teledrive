@@ -32,7 +32,7 @@ Two variants are built from the same tree. Only one thing differs: whether the T
 | output | `dist/` | `dist-public/` |
 | app key | embedded, works out of the box | **not** embedded, user pastes their own in Options |
 | productName | Tele2Drive | Tele2Drive Public |
-| appId | com.dimzfrantic.tele2drive | com.dimzfrantic.tele2drive.public |
+| appId | com.headhuntrr.tele2drive | com.headhuntrr.tele2drive.public |
 | artifacts | `Tele2Drive-0.10.0-setup.exe` / `-portable.exe` | `Tele2Drive-Public-0.10.0-setup.exe` / `-portable.exe` |
 
 `npm run dist` builds both. Different productName/appId means both can be installed side by side
@@ -70,7 +70,7 @@ Two ways to supply a key at runtime:
 ## What changed vs upstream
 
 - **English everywhere**: UI, log lines, error messages, installer `DetailPrint`, build metadata.
-- **Rename**: `productName`/`shortcutName` Tele2Drive, `appId` `com.dimzfrantic.tele2drive`,
+- **Rename**: `productName`/`shortcutName` Tele2Drive, `appId` `com.headhuntrr.tele2drive`,
   portable data folder `Tele2Drive-dados`, cache folder `Tele2Drive-cache`, drive label and WebDAV
   root name `Tele2Drive`, `deviceModel` shown in Telegram → Tele2Drive.
 - **Theme + layout**: Telegram-blue palette (`#2aabee` family) and a top navigation bar instead of
@@ -95,25 +95,18 @@ Two ways to supply a key at runtime:
 - The XOR key in `src/chave-api.js` stays as-is (it obfuscates the embedded key file).
 - "Based on Xerife TeleDisco" credit stays in the footer, per LICENCA.txt.
 
-## Publishing
+## Repository
 
-`publish.ps1` replaces the upstream `publicar-github.ps1` (removed: it pushed to a repo named
-`xerife-teledisco`, committed as "Xerife Tech" and published Xerife-branded release notes).
+Source mirror: <https://github.com/alok0248/teledrive> (public).
 
-```powershell
-.\publish.ps1                      # create/refresh the repo (private by default), push source
-.\publish.ps1 -Visibility public
-.\publish.ps1 -Release             # also upload the PUBLIC build to a v<version> release
-```
+The GitHub upload/release scripts were removed on purpose: this project is source-first and does
+**not** upload build artifacts. The in-app update notice only *reads*
+`api.github.com/repos/alok0248/teledrive/releases/latest` to tell the user when a newer release
+exists; nothing is ever pushed by the app or by the build. `electron-builder` always runs with
+`--publish never`.
 
-It refuses to continue when a sensitive file is tracked (`chave-api.dat`, `.apikey.txt`, `dados/`,
-`config.json`, `registro.log`, `dist/`, `dist-public/`), and `-Release` only uploads artifacts from
-`dist-public/` — the personal build in `dist/` carries the embedded app key and must never be
-published.
-
-Live repo: <https://github.com/dimzfrantic/Tele2Drive> (public). Releases use the fixed asset names
-`Tele2Drive-Public-Setup.exe` / `Tele2Drive-Public-Portable.exe`, so
-`releases/latest/download/<name>` always resolves to the newest version.
+Sensitive files (`chave-api.dat`, `.apikey.txt`, `src/api_pass.txt`, `dados/`, `config.json`,
+`registro.log`, `dist/`, `dist-public/`) stay gitignored and must never be committed.
 
 Docs are English-only now: `README.md` is the Tele2Drive README, `LICENSE` is the English version
 of the terms, `LICENCA.txt` is the original Portuguese text (authoritative). The Portuguese
@@ -122,7 +115,7 @@ Portuguese sidebar UI.
 
 ## Update notice
 
-`src/atualizacao.js` asks `api.github.com/repos/dimzfrantic/Tele2Drive/releases/latest` whether a
+`src/atualizacao.js` asks `api.github.com/repos/alok0248/teledrive/releases/latest` whether a
 newer release exists and the renderer shows a banner with a link to it. At most once a day
 (`config.atualizacao.checadoEm`); a failed attempt still counts as an attempt, so an offline or
 rate-limited machine does not hammer the API. "Skip this version" stores `config.atualizacaoIgnorada`

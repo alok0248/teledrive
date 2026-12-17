@@ -16,8 +16,6 @@ vendor/winfsp.msi
 # material do artigo do site (imagens grandes e prints de trabalho)
 artigo/
 
-# configurações locais
-.claude/
-
 # chave do app (nao versionar)
 .apikey.txt
+src/api_pass.txt

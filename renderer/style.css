@@ -142,3 +142,12 @@ details summary { cursor: pointer; color: var(--azul); font-size: 13px; margin-b
 #avisoWinfsp span { flex: 1 1 320px; }
 #listaPastas .conv { cursor: default; }
 #listaPastas button { padding: 6px 12px; font-size: 12px; }
+
+/* transfer queue rows */
+.tritem { display: flex; flex-direction: column; gap: 6px; padding: 8px 0; border-bottom: 1px solid var(--borda); }
+.tritem .top { display: flex; gap: 10px; align-items: center; }
+.tritem .top .tipo { color: var(--azul); white-space: nowrap; }
+.tritem .top .nome { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tritem .top .meta { color: var(--suave); font-size: 12px; white-space: nowrap; }
+.tritem .top .trbtns { display: flex; gap: 6px; }
+.tritem .top .trbtns button { padding: 5px 10px; font-size: 12px; }

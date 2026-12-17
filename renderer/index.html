@@ -4,18 +4,20 @@
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Tele2Drive</title>
+<title>TeleDrive</title>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
 <header class="topo">
   <div class="marca">
     <img src="../assets/icon.png" alt="">
-    <div><b>Tele2Drive</b><small>Telegram as a drive</small></div>
+    <div><b>TeleDrive</b><small>Telegram as a drive</small></div>
   </div>
   <nav>
     <button class="nav ativo" data-tela="unidade">Drive</button>
     <button class="nav" data-tela="sync">Sync</button>
+    <button class="nav" data-tela="backup">Backup</button>
+    <button class="nav" data-tela="ftp">Network</button>
     <button class="nav" data-tela="opcoes">Options</button>
     <button class="nav" data-tela="registro">Log</button>
   </nav>
@@ -32,12 +34,12 @@
   <!-- Login: QR Code or phone -->
   <section id="telaLogin" class="tela oculto">
     <h1>Sign in to <span class="neon">Telegram</span></h1>
-    <p class="sub">After signing in everything is automatic: the private channel <b>Tele2Drive</b> is created in your account and the drive is mounted.</p>
-    <div class="aviso beta">⚠️ <b>Beta version.</b> Tele2Drive is still being tested: only use it with files you have a copy of somewhere else. Don't put your only personal or important files here for now.</div>
+    <p class="sub">After signing in everything is automatic: the private channel <b>TeleDrive</b> is created in your account and the drive is mounted.</p>
+    <div class="aviso beta">⚠️ <b>Beta version.</b> TeleDrive is still being tested: only use it with files you have a copy of somewhere else. Don't put your only personal or important files here for now.</div>
     <p class="erro-inline oculto" id="semChave">This copy has no Telegram app key yet. Enter your own api_id and api_hash below to be able to sign in.</p>
     <div class="cartao oculto" id="passoChave">
       <h2>Telegram app key</h2>
-      <p class="dica">Tele2Drive talks to Telegram with an app key registered at <b>my.telegram.org</b> → API development tools. Create one (free), then paste the two values here. They are stored on this computer only.</p>
+      <p class="dica">TeleDrive talks to Telegram with an app key registered at <b>my.telegram.org</b> → API development tools. Create one (free), then paste the two values here. They are stored on this computer only.</p>
       <div class="linha">
         <label>api_id<input id="apiIdLogin" inputmode="numeric" placeholder="1234567" autocomplete="off"></label>
         <label>api_hash<input id="apiHashLogin" type="password" placeholder="32 hex characters" autocomplete="off"></label>
@@ -86,11 +88,11 @@
 
   <!-- Panel -->
   <section id="telaUnidade" class="tela oculto">
-    <div class="aviso beta">⚠️ <b>Beta version.</b> Tele2Drive is still being tested: only use it with files you have a copy of somewhere else. Don't put your only personal or important files here for now.</div>
+    <div class="aviso beta">⚠️ <b>Beta version.</b> TeleDrive is still being tested: only use it with files you have a copy of somewhere else. Don't put your only personal or important files here for now.</div>
     <div class="disco" id="disco">
       <div class="disco-icone"><img src="../assets/icon.png" alt=""></div>
       <div class="disco-info">
-        <h1 id="discoTitulo">Tele2Drive</h1>
+        <h1 id="discoTitulo">TeleDrive</h1>
         <p id="discoSub" class="sub">Unmounted</p>
         <div class="barra"><i style="width:2%"></i></div>
         <small id="discoUso">∞ free</small>
@@ -112,10 +114,16 @@
 
     <div class="cartao">
       <h2>Transfers</h2>
+      <div class="acoes">
+        <button class="sec" id="trPauseAll">Pause all</button>
+        <button class="sec" id="trResumeAll">Upload all</button>
+      </div>
+      <p class="dica">Copy files onto the drive as usual - they upload automatically. Set "Uploads at a time" (one by one = 1) in Options.</p>
+      <div id="transfers" class="atividade"></div>
       <div id="atividade" class="atividade"><p class="vazio">No transfers right now.</p></div>
     </div>
     <div class="aviso oculto" id="avisoWinfsp">
-      <span>The <b>WinFsp</b> component is missing: without it the drive only accepts files up to 50 MB. It ships with Tele2Drive, just install it (Windows will ask for permission).</span>
+      <span>The <b>WinFsp</b> component is missing: without it the drive only accepts files up to 50 MB. It ships with TeleDrive, just install it (Windows will ask for permission).</span>
       <button class="prim" id="btWinfsp">Install WinFsp</button>
     </div>
   </section>
@@ -125,7 +133,7 @@
     <p class="sub">Brings into the drive the files you already have on Telegram, organized into folders. Nothing is re-uploaded and no extra space is used.</p>
     <div class="cartao">
       <h2>How it looks in the drive</h2>
-      <p class="dica caminho">Tele2Drive\Telegram\<b>Chat name</b>\Photos · Videos · Music · Documents · Programs · Archives · Other</p>
+      <p class="dica caminho">TeleDrive\Telegram\<b>Chat name</b>\Photos · Videos · Music · Documents · Programs · Archives · Other</p>
       <p class="dica">Deleting a file from that folder only removes it from the drive: the original message stays on Telegram. Stickers, GIFs, voice notes and round videos are left out.</p>
       <div class="sync-status" id="syncStatus">Not synced yet.</div>
       <div class="barra oculto" id="syncBarra"><i class="anda"></i></div>
@@ -164,8 +172,73 @@
     </div>
     <div class="cartao">
       <h2>Other computers</h2>
-      <p class="dica">Install Tele2Drive on the other computer and sign in with the <b>same account</b>. The drive shows up the same, with the same folders and files. What you change on one computer shows up on the other in about 1 minute.</p>
+      <p class="dica">Install TeleDrive on the other computer and sign in with the <b>same account</b>. The drive shows up the same, with the same folders and files. What you change on one computer shows up on the other in about 1 minute.</p>
       <div class="acoes"><button class="sec" id="btBuscar">Check for changes now</button></div>
+    </div>
+  </section>
+
+  <section id="telaBackup" class="tela oculto">
+    <h1>Backup</h1>
+    <p class="sub">Copy a file from this computer into the drive as a new, timestamped file. The live file stays here; the drive keeps the snapshot - handy for databases, exports and anything worth keeping off-machine.</p>
+    <div class="cartao">
+      <h2>Back up a file</h2>
+      <div class="linha">
+        <label class="largo">File<input id="bkArquivo" readonly placeholder="No file chosen"></label>
+        <button class="sec" id="bkEscolher">Choose file...</button>
+      </div>
+      <div class="linha">
+        <label class="largo">Folder in the drive<input id="bkPasta" value="/Backups"></label>
+        <label>Keep last (0 = all)<input id="bkRetain" type="number" min="0" max="999" value="10"></label>
+      </div>
+      <div class="acoes"><button class="prim" id="bkEnviar">Back up now</button></div>
+      <div class="barra oculto" id="bkBarra"><i class="anda"></i></div>
+      <p class="dica" id="bkStatus"></p>
+      <p class="dica">Databases: if the <b>sqlite3</b> tool is installed the backup is made with a consistent <b>".backup"</b>; otherwise the file is copied as-is (close the database for a clean copy).</p>
+    </div>
+    <div class="cartao">
+      <h2>Backups in this folder</h2>
+      <div class="acoes"><button class="sec" id="bkAtualizar">Refresh list</button></div>
+      <div class="convs" id="bkLista"><p class="vazio">Open this tab to load the backups.</p></div>
+    </div>
+  </section>
+
+  <section id="telaFtp" class="tela oculto">
+    <h1>Network access (FTP)</h1>
+    <p class="sub">Let other computers on the same network open this drive over FTP, using this computer's IP address, a port, a username and a password. Each account can be read/write or read-only.</p>
+    <div class="cartao">
+      <h2>FTP server</h2>
+      <div class="aviso">⚠️ Plain FTP sends the password and the files <b>unencrypted</b>. Use it only on a trusted home or office network, and never forward this port to the internet.</div>
+      <label class="chave"><input type="checkbox" id="ftpOn"> Run the FTP server</label>
+      <div class="linha">
+        <label>Port<input id="ftpPort" type="number" min="1" max="65535" value="2121"></label>
+        <label>Listen on<select id="ftpBind">
+          <option value="0.0.0.0">All network interfaces (other computers can connect)</option>
+          <option value="127.0.0.1">This computer only</option>
+        </select></label>
+      </div>
+      <p class="dica" id="ftpStatus">Stopped.</p>
+      <div class="acoes"><button class="prim" id="ftpSalvar">Save and apply</button></div>
+    </div>
+    <div class="cartao">
+      <h2>Addresses to connect from another computer</h2>
+      <p class="dica">Type one of these in the File Explorer address bar (or use any FTP client) and sign in with one of the users below.</p>
+      <div class="convs" id="ftpEnderecos"><p class="vazio">Turn on the FTP server to see the addresses.</p></div>
+    </div>
+    <div class="cartao">
+      <h2>Users</h2>
+      <p class="dica">Create a login for each person or device. A <b>read-only</b> user can open and download files but cannot upload, delete, rename or create folders.</p>
+      <div class="linha">
+        <label>Username<input id="ftpNovoUser" placeholder="e.g. alice" autocomplete="off" spellcheck="false"></label>
+        <label>Password<input id="ftpNovaSenha" type="password" placeholder="at least 4 characters" autocomplete="new-password"></label>
+        <label>Permission<select id="ftpNovaPerm"><option value="rw">Read &amp; write</option><option value="ro">Read-only</option></select></label>
+        <button class="prim" id="ftpAddUser">Add user</button>
+      </div>
+      <div class="convs" id="ftpUsuarios"><p class="vazio">No users yet. Add one above.</p></div>
+    </div>
+    <div class="cartao">
+      <h2>Active connections</h2>
+      <p class="dica">Who is connected right now and what they are doing. Speed is measured as the file transfers.</p>
+      <div class="convs" id="ftpSessoes"><p class="vazio">No one connected.</p></div>
     </div>
   </section>
 
@@ -178,6 +251,10 @@
       <label class="chave opcao"><input type="radio" name="modoEnvio" value="direto"><span><b>Direct upload (recommended)</b><br><small>The file goes straight to Telegram while you copy. Nothing is stored on drive C:. The Windows copy window moves at the real upload pace, so it can take longer.</small></span></label>
       <label class="chave opcao"><input type="radio" name="modoEnvio" value="cache"><span><b>With disk cache</b><br><small>The copy finishes fast and the upload continues in the background. It also lets you edit files right on the drive (Word, Excel). It uses space in the cache folder.</small></span></label>
       <label id="lblCache" class="oculto">Maximum upload cache size (GB)<input id="optCache" type="number" min="1" max="500"></label>
+      <label>Uploads at a time<input id="optTransfers" type="number" min="1" max="6" value="2"></label>
+      <p class="dica">How many files are uploaded in parallel when you copy several onto the drive (1 = one by one).</p>
+      <label class="chave"><input type="checkbox" id="optPlayback"> Prioritize video playback (pause uploads while a video is streaming)</label>
+      <p class="dica">While a video plays from the drive, uploads wait so playback does not stutter (best on slow networks). Uploads resume a few seconds after playback stops.</p>
       <h2>Read cache (icons and thumbnails)</h2>
       <p class="dica">Stores only the beginning of each file (what Windows uses for thumbnails and file information), so folders open fast. Choose how much space it may use.</p>
       <label>Maximum size<select id="optPrevias">
@@ -197,8 +274,8 @@
     </div>
     <div class="cartao">
       <h2>File encryption (optional)</h2>
-      <p class="dica">Comes turned off. When you turn it on, every file you upload is <b>encrypted here on your computer</b> (AES-256) before going to Telegram. There it stays as a scrambled file with a random name: <b>nobody can open it</b>, not even Telegram itself, nor anyone who gets into your account. It only opens through Tele2Drive, with your account and your encryption password.</p>
-      <div class="aviso">If you forget that password, the encrypted files cannot be recovered by anyone. And they don't open in the Telegram app on your phone, only through Tele2Drive. Files already in the drive don't change: it applies to the next uploads.</div>
+      <p class="dica">Comes turned off. When you turn it on, every file you upload is <b>encrypted here on your computer</b> (AES-256) before going to Telegram. There it stays as a scrambled file with a random name: <b>nobody can open it</b>, not even Telegram itself, nor anyone who gets into your account. It only opens through TeleDrive, with your account and your encryption password.</p>
+      <div class="aviso">If you forget that password, the encrypted files cannot be recovered by anyone. And they don't open in the Telegram app on your phone, only through TeleDrive. Files already in the drive don't change: it applies to the next uploads.</div>
       <p class="dica" id="cifraStatus"></p>
       <div id="cifraNova" class="oculto">
         <div class="linha">
@@ -226,7 +303,7 @@
     </div>
     <div class="cartao">
       <h2>Telegram app key</h2>
-      <p class="dica" id="chaveIntro">Tele2Drive talks to Telegram with an app key (api_id and api_hash) registered at my.telegram.org.</p>
+      <p class="dica" id="chaveIntro">TeleDrive talks to Telegram with an app key (api_id and api_hash) registered at my.telegram.org.</p>
       <p class="dica" id="chaveStatus"></p>
       <details class="avancado" id="chaveDetalhes">
         <summary>Use my own api_id and api_hash</summary>
@@ -243,7 +320,7 @@
     </div>
     <div class="cartao">
       <h2>Account and data</h2>
-      <p class="dica">Files are stored in the private channel <b id="nomeCanal">Tele2Drive</b>. The index (names and folders) is also saved in the channel, pinned.</p>
+      <p class="dica">Files are stored in the private channel <b id="nomeCanal">TeleDrive</b>. The index (names and folders) is also saved in the channel, pinned.</p>
       <div class="acoes">
         <button class="sec" id="btBackup">Save index to Telegram now</button>
         <button class="sec" id="btDados">Open data folder</button>
@@ -262,8 +339,8 @@
 </main>
 
 <footer class="rodape">
-  <span>Modified by <b>dimzfrantic</b> · Based on Xerife TeleDisco</span>
-  <span id="versaoApp">v0.11.1</span>
+  <span>By <b>headhuntrr</b> · Based on dimzfrantic → Xerife TeleDisco</span>
+  <span id="versaoApp">v0.0.6</span>
 </footer>
 <script type="module" src="app.js"></script>
 </body>

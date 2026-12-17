@@ -8,6 +8,7 @@ const { validarChave } = require('./src/telegram');
 const { spawn } = require('child_process');
 const { winfspInstalled } = require('./src/mount');
 const atualizacao = require('./src/atualizacao');
+const { snapshot } = require('./src/backup-snapshot');
 
 // The public build ships without an app key, so it keeps its own data folder: it can sit next
 // to the personal build without sharing settings, login or index. This must run BEFORE the
@@ -19,7 +20,7 @@ if (!app.requestSingleInstanceLock()) { app.quit(); process.exit(0); }
 
 // Versão portátil: guarda tudo ao lado do .exe
 const portableDir = process.env.PORTABLE_EXECUTABLE_DIR;
-const dataDir = portableDir ? path.join(portableDir, 'Tele2Drive-dados') : path.join(app.getPath('userData'), 'dados');
+const dataDir = portableDir ? path.join(portableDir, 'TeleDrive-dados') : path.join(app.getPath('userData'), 'dados');
 fs.mkdirSync(dataDir, { recursive: true });
 const configFile = path.join(dataDir, 'config.json');
 const rclonePath = app.isPackaged ? path.join(process.resourcesPath, 'vendor', 'rclone.exe') : path.join(__dirname, 'vendor', 'rclone.exe');
@@ -114,7 +115,7 @@ function createWindow() {
   win = new BrowserWindow({
     width: 1040, height: 700, minWidth: 760, minHeight: 540,
     backgroundColor: '#070b12',
-    title: 'Tele2Drive',
+    title: 'TeleDrive',
     icon: iconPath,
     autoHideMenuBar: true,
     show: !process.argv.includes('--oculto'),
@@ -140,7 +141,7 @@ function createWindow() {
     e.preventDefault();
     win.hide();
     if (!config.trayHintShown && tray) {
-      tray.displayBalloon({ title: 'Tele2Drive', content: 'Still running here in the tray. The drive stays mounted.', iconType: 'info' });
+      tray.displayBalloon({ title: 'TeleDrive', content: 'Still running here in the tray. The drive stays mounted.', iconType: 'info' });
       config.trayHintShown = true; saveConfig(config);
     }
   });
@@ -149,9 +150,9 @@ function createWindow() {
 function updateTray(state) {
   if (!tray) return;
   const m = state && state.mounted;
-  tray.setToolTip(m ? `Tele2Drive — drive ${m.letter}: mounted` : 'Tele2Drive');
+  tray.setToolTip(m ? `TeleDrive — drive ${m.letter}: mounted` : 'TeleDrive');
   tray.setContextMenu(Menu.buildFromTemplate([
-    { label: 'Open Tele2Drive', click: () => { win.show(); win.focus(); } },
+    { label: 'Open TeleDrive', click: () => { win.show(); win.focus(); } },
     m ? { label: `Open drive ${m.letter}:`, click: () => shell.openPath(`${m.letter}:\\`) } : { label: 'Mount drive', enabled: state && state.status === 'conectado', click: () => doMount() },
     m ? { label: 'Unmount', click: () => engine.unmount() } : { type: 'separator' },
     { type: 'separator' },
@@ -203,7 +204,7 @@ async function quitApp() {
 }
 
 app.whenReady().then(async () => {
-  app.setAppUserModelId('com.dimzfrantic.tele2drive');
+  app.setAppUserModelId('com.teledrive.app');
   config = loadConfig();
   engine = new Engine({
     dataDir, rclonePath, config,
@@ -277,6 +278,65 @@ ipcMain.handle('reativarPasta', wrap((k) => engine.reativarPasta(k)));
 ipcMain.handle('esquecerPasta', wrap((k) => engine.esquecerPasta(k)));
 ipcMain.handle('sair', wrap(async () => { await engine.logout(); }));
 ipcMain.handle('abrirDados', wrap(() => shell.openPath(dataDir)));
+
+// --- Backup: consistent snapshot of a local file into the drive, as a new timestamped file ---
+function nomeBackup(orig) {
+  const ext = path.extname(orig);
+  const base = path.basename(orig, ext);
+  const ts = new Date().toISOString().replace(/[-:T.Z]/g, '').slice(0, 17); // yyyymmddHHMMSSmmm
+  return `${base}-${ts}${ext}`;
+}
+ipcMain.handle('escolherArquivoBackup', wrap(async () => {
+  const r = await dialog.showOpenDialog(win, { title: 'Choose a file to back up to the drive', properties: ['openFile'] });
+  if (r.canceled || !r.filePaths[0]) return null;
+  return r.filePaths[0];
+}));
+ipcMain.handle('backupArquivo', wrap(async (localPath, folder, keep) => {
+  if (!localPath || !fs.existsSync(localPath)) throw new Error('Choose a file first.');
+  const dir = String(folder || '/Backups').trim() || '/Backups';
+  const tmpDir = path.join(dataDir, 'tmp');
+  const snap = snapshot(localPath, tmpDir);   // consistent snapshot for SQLite, else the file itself
+  try {
+    const remote = dir.replace(/\\/g, '/').replace(/\/+$/, '') + '/' + nomeBackup(localPath);
+    const r = await engine.backupFile(snap.path, remote, (done) => send('backupProgress', { label: 'backup', done }));
+    let pruned = 0;
+    if (keep) {
+      const ext = path.extname(localPath);
+      const base = path.basename(localPath, ext);
+      try { pruned = (await engine.retainBackups(dir, base, ext, Number(keep))).removed; } catch { }
+    }
+    return { ...r, consistent: snap.consistent !== false, note: snap.note || '', pruned };
+  } finally {
+    if (snap.temp) { try { fs.unlinkSync(snap.path); } catch { } }
+  }
+}));
+ipcMain.handle('listarBackups', wrap(async (folder) => engine.listBackups(folder)));
+ipcMain.handle('restaurarBackup', wrap(async (remotePath) => {
+  const r = await dialog.showSaveDialog(win, { title: 'Save backup as', defaultPath: path.basename(remotePath) });
+  if (r.canceled || !r.filePath) return null;
+  engine.enqueueDownload(remotePath, r.filePath);
+  return { queued: true, local: r.filePath };
+}));
+
+// --- Transfers queue: add files, concurrency, per-item actions -------------------------------
+ipcMain.handle('escolherArquivosEnvio', wrap(async () => {
+  const r = await dialog.showOpenDialog(win, { title: 'Choose files to upload to the drive', properties: ['openFile', 'multiSelections'] });
+  if (r.canceled) return [];
+  return r.filePaths || [];
+}));
+ipcMain.handle('enfileirarEnvio', wrap(async (paths, folder) => engine.enqueueUploads(paths, folder)));
+ipcMain.handle('transferAcao', wrap(async (id, what) => engine.transferAction(id, what)));
+ipcMain.handle('definirConcorrencia', wrap(async (n) => engine.setTransfersConcurrency(n)));
+ipcMain.handle('pausarTudo', wrap(async () => { engine.pauseAllTransfers(); return true; }));
+ipcMain.handle('retomarTudo', wrap(async () => { engine.resumeAllTransfers(); return true; }));
+ipcMain.handle('atividadeAcao', wrap(async (id, what) => { engine.setActivityPaused(id, what !== 'resume'); return true; }));
+
+// --- FTP: expose the drive on the LAN with per-user read/write permissions -------------------
+ipcMain.handle('ftpConfig', wrap((o) => engine.setFtpConfig(o)));
+ipcMain.handle('ftpAdicionarUsuario', wrap((u) => engine.ftpAddUser(u)));
+ipcMain.handle('ftpRemoverUsuario', wrap((id) => engine.ftpRemoveUser(id)));
+ipcMain.handle('ftpAtualizarUsuario', wrap((id, u) => engine.ftpUpdateUser(id, u)));
+ipcMain.handle('ftpDesconectar', wrap((id) => engine.ftpKick(id)));
 ipcMain.handle('validarChaveApi', wrap((id, hash) => validarChave(id, hash)));
 ipcMain.handle('salvarChaveApi', wrap((id, hash) => engine.setApiKey(id, hash)));
 ipcMain.handle('limparChaveApi', wrap(() => engine.clearApiKey()));
@@ -290,16 +350,25 @@ ipcMain.handle('opcoes', wrap(() => ({
   cachePreviasMB: engine._limitePrevias(),
   pastaCache: engine._pastaCache(),
   pastaCachePadrao: !config.pastaCache,
+  transferConcurrency: config.transfersConcurrency || 2,
+  playbackPriority: config.playbackPriority !== false,
   portable: !!portableDir,
 })));
 ipcMain.handle('salvarOpcoes', wrap(async (o) => {
   if ('autoMount' in o) config.autoMount = !!o.autoMount;
   if ('cacheSizeGB' in o) engine.setCacheSize(o.cacheSizeGB);
   if ('miniaturas' in o) engine.setMiniaturas(o.miniaturas);
+  if ('playbackPriority' in o) engine.setPlaybackPriority(!!o.playbackPriority);
   if ('autoStart' in o) app.setLoginItemSettings({ openAtLogin: !!o.autoStart, ...LOGIN_ITEM });
+  let concChanged = false;
+  if ('transfersConcurrency' in o) {
+    const before = config.transfersConcurrency || 2;
+    engine.setTransfersConcurrency(o.transfersConcurrency);
+    concChanged = (config.transfersConcurrency !== before);
+  }
   saveConfig(config);
   const remontar = engine.setOpcoesCache({ modoEnvio: o.modoEnvio, cachePreviasMB: o.cachePreviasMB, pastaCache: o.pastaCache });
-  if (remontar) {
+  if (remontar || concChanged) {
     const ocupado = engine.server && [...engine.server.active.values()].some((a) => a.type === 'enviando');
     if (ocupado) return { remontar: 'depois' };
     const L = engine.mounter.letter;
@@ -310,11 +379,11 @@ ipcMain.handle('salvarOpcoes', wrap(async (o) => {
   return true;
 }));
 ipcMain.handle('escolherPastaCache', wrap(async () => {
-  const r = await dialog.showOpenDialog(win, { title: 'Tele2Drive cache folder', properties: ['openDirectory', 'createDirectory'], defaultPath: engine._pastaCache() });
+  const r = await dialog.showOpenDialog(win, { title: 'TeleDrive cache folder', properties: ['openDirectory', 'createDirectory'], defaultPath: engine._pastaCache() });
   if (r.canceled || !r.filePaths[0]) return null;
   const p = r.filePaths[0];
-  if (engine.mounter.letter && p.toUpperCase().startsWith(engine.mounter.letter + ':')) throw new Error('The cache cannot live inside the Tele2Drive drive itself.');
-  return path.join(p, 'Tele2Drive-cache');
+  if (engine.mounter.letter && p.toUpperCase().startsWith(engine.mounter.letter + ':')) throw new Error('The cache cannot live inside the TeleDrive drive itself.');
+  return path.join(p, 'TeleDrive-cache');
 }));
 ipcMain.handle('cifraLigar', wrap((senha) => engine.ligarCifra(senha)));
 ipcMain.handle('cifraDesligar', wrap(() => engine.desligarCifra()));

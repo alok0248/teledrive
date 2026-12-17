@@ -1,4 +1,4 @@
-﻿; Installs WinFsp together with Tele2Drive (required for the drive to accept files over 50 MB).
+; Installs WinFsp together with TeleDrive (required for the drive to accept files over 50 MB).
 ; Only installs when missing. Windows asks for administrator permission for WinFsp.
 !macro customInstall
   IfFileExists "$PROGRAMFILES32\WinFsp\bin\winfsp-x64.dll" teledisco_winfsp_ok 0

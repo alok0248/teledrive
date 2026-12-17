@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-0.11.1%20beta-2AABEE?style=for-the-badge" alt="Version 0.11.1 beta">
+  <img src="https://img.shields.io/badge/version-0.0.6%20beta-2AABEE?style=for-the-badge" alt="Version 0.0.6 beta">
   <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-2B2B2B?style=for-the-badge&logo=windows" alt="Windows 10 and 11">
   <img src="https://img.shields.io/badge/UI-English-3DFF9A?style=for-the-badge" alt="English UI">
 </p>
@@ -179,7 +179,7 @@ Windows mode, limited to 50 MB per file.
 Requires **Node.js 20+** and Windows.
 
 ```bash
-git clone https://github.com/dimzfrantic/tele2drive.git
+git clone https://github.com/headhuntrr/tele2drive.git
 cd tele2drive
 npm install
 ```
@@ -259,7 +259,9 @@ Original program **Xerife TeleDisco** © 2026 **Xerife Tech** ·
 [youtube.com/@xerifetech](https://www.youtube.com/@xerifetech) ·
 [github.com/XerifeTech-code/xerife-teledisco](https://github.com/XerifeTech-code/xerife-teledisco)
 
-English fork and rebrand: **dimzfrantic**.
+English fork and rebrand lineage: **dimzfrantic → headhuntrr** (as credited in the app footer).
+
+This repository: [github.com/alok0248/teledrive](https://github.com/alok0248/teledrive).
 
 Built with [Electron](https://www.electronjs.org/), [GramJS](https://github.com/gram-js/gramjs)
 (MIT), [rclone](https://rclone.org/) (MIT) and [WinFsp](https://winfsp.dev/) (GPLv3 with FLOSS

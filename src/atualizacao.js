@@ -5,7 +5,7 @@
 
 const https = require('https');
 
-const REPO = 'dimzfrantic/Tele2Drive';
+const REPO = 'alok0248/teledrive';
 const INTERVALO_MS = 60 * 60 * 1000;        // check at most once an hour
 const TIMEOUT_MS = 8000;
 const URL_PREFIXO = `https://github.com/${REPO}/releases/tag/`;
@@ -54,7 +54,7 @@ function httpJson(url, { timeout = TIMEOUT_MS } = {}) {
     const pedido = (alvo, saltos) => {
       const req = https.get(alvo, {
         headers: {
-          'User-Agent': 'Tele2Drive-update-check',
+          'User-Agent': 'TeleDrive-update-check',
           Accept: 'application/vnd.github+json',
         },
         timeout,

@@ -20,7 +20,7 @@ const PROBE = `(async () => {
   out.noUpdate = { hidden: !vis('avisoAtualizacao'), footer: el('versaoApp').textContent };
 
   // 1) a newer release is offered
-  window.api.__setResposta('verificarAtualizacao', { ok: true, data: { disponivel: true, atual: '0.10.0', versao: '0.11.0', url: 'https://github.com/dimzfrantic/Tele2Drive/releases/tag/v0.11.0' } });
+  window.api.__setResposta('verificarAtualizacao', { ok: true, data: { disponivel: true, atual: '0.10.0', versao: '0.11.0', url: 'https://github.com/headhuntrr/Tele2Drive/releases/tag/v0.11.0' } });
   await checarAtualizacao();
   out.offered = {
     visible: vis('avisoAtualizacao'),
