@@ -566,24 +566,30 @@ class FtpServer {
     });
   }
 
-  streamGet(p, offset, socket, onBytes) {
+  streamGet(p, offset, socket) {
     return new Promise((resolve, reject) => {
       const headers = { Authorization: `Bearer ${this.token}` };
       if (offset) headers.Range = `bytes=${offset}-`;
       const req = http.request({ host: '127.0.0.1', port: this.davPort, method: 'GET', path: encodePath(p), headers }, (res) => {
         if (res.statusCode >= 400) { res.resume(); return reject(new Error('HTTP ' + res.statusCode)); }
+        // The player may close the data connection while we were waiting for Telegram to reply.
+        // Piping into a destroyed socket throws ERR_STREAM_UNABLE_TO_PIPE, so guard + catch it.
+        if (socket.destroyed) { try { res.destroy(); } catch { } return reject(Object.assign(new Error('client closed'), { code: 'ECONNRESET' })); }
         let total = 0;
-        const counter = new Transform({
-          transform(chunk, _enc, cb) { total += chunk.length; if (onBytes) onBytes(chunk.length); cb(null, chunk); },
-        });
-        pipeline(res, counter, socket, (err) => { if (err) reject(err); else resolve(total); });
+        const counter = new Transform({ transform(chunk, _enc, cb) { total += chunk.length; cb(null, chunk); } });
+        try {
+          pipeline(res, counter, socket, (err) => { if (err) reject(err); else resolve(total); });
+        } catch (e) {
+          try { res.destroy(); } catch { }
+          reject(e);
+        }
       });
       req.on('error', reject);
       req.end();
     });
   }
 
-  streamPut(p, socket, onBytes) {
+  streamPut(p, socket) {
     return new Promise((resolve, reject) => {
       const req = http.request({
         host: '127.0.0.1', port: this.davPort, method: 'PUT', path: encodePath(p),
@@ -594,10 +600,14 @@ class FtpServer {
         else reject(new Error('HTTP ' + res.statusCode));
       });
       req.on('error', reject);
-      const counter = new Transform({
-        transform(chunk, _enc, cb) { if (onBytes) onBytes(chunk.length); cb(null, chunk); },
-      });
-      pipeline(socket, counter, req, (err) => { if (err) reject(err); });
+      if (socket.destroyed) { try { req.destroy(); } catch { } return reject(Object.assign(new Error('client closed'), { code: 'ECONNRESET' })); }
+      const counter = new Transform({ transform(chunk, _enc, cb) { cb(null, chunk); } });
+      try {
+        pipeline(socket, counter, req, (err) => { if (err) reject(err); });
+      } catch (e) {
+        try { req.destroy(); } catch { }
+        reject(e);
+      }
     });
   }
 

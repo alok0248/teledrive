@@ -63,6 +63,43 @@ class TelegramStorage {
     this._trabalhando = 0;
     this._regioes = new Map(); // chave -> Set(offsets) de ícones de .exe
     this.chave = null; // chave-mestra da criptografia (Opções), quando ligada/desbloqueada
+    // Shared read cache + global cap on GetFile requests. Video playback opens several reads at
+    // once (and seeking re-reads); the cache serves overlap from memory and the cap avoids
+    // flooding Telegram, which would otherwise cause FLOOD_WAIT stalls ("stuck" playback).
+    this._chunkCache = new Map();       // key -> Buffer (raw, pre-decrypt), LRU order
+    this._chunkCacheBytes = 0;
+    this._chunkCacheMax = 128 * 1024 * 1024;
+    this._getActive = 0;
+    this._getMax = 12;
+    this._getQueue = [];
+  }
+
+  _chunkGet(key) {
+    const v = this._chunkCache.get(key);
+    if (!v) return null;
+    this._chunkCache.delete(key); this._chunkCache.set(key, v); // move to the end (most recent)
+    return v;
+  }
+  _chunkPut(key, buf) {
+    if (!buf || !buf.length) return;
+    const old = this._chunkCache.get(key);
+    if (old) { this._chunkCache.delete(key); this._chunkCacheBytes -= old.length; }
+    this._chunkCache.set(key, buf);
+    this._chunkCacheBytes += buf.length;
+    while (this._chunkCacheBytes > this._chunkCacheMax && this._chunkCache.size) {
+      const first = this._chunkCache.keys().next().value;
+      const b = this._chunkCache.get(first);
+      this._chunkCache.delete(first);
+      this._chunkCacheBytes -= (b ? b.length : 0);
+    }
+  }
+  async _acquireGet() {
+    if (this._getActive < this._getMax) { this._getActive++; return; }
+    await new Promise((r) => this._getQueue.push(r)); // a slot is handed over by _releaseGet
+  }
+  _releaseGet() {
+    if (this._getQueue.length) this._getQueue.shift()(); // keep the count, hand the slot to the next
+    else this._getActive--;
   }
 
   sessionString() { return this.client.session.save(); }
@@ -431,20 +468,29 @@ class TelegramStorage {
   }
 
   async _getChunk(part, offset, state) {
+    const cacheKey = this._chavePrev(part) + '@' + offset;
+    const cached = this._chunkGet(cacheKey);
+    if (cached) return cached;
     for (let attempt = 0; attempt < 5; attempt++) {
       try {
         const msg = await this._message(part, attempt > 0 && state.refRefresh);
         const { dcId: dcDoc, loc } = this._localizacao(msg, part);
         const dcId = state.dcId || dcDoc;
         const sender = await this.client.getSender(dcId);
-        const r = await this.client.invokeWithSender(new Api.upload.GetFile({
-          location: loc,
-          offset: bigInt(offset),
-          limit: CHUNK,
-          precise: false,
-          cdnSupported: false,
-        }), sender);
-        return Buffer.from(r.bytes);
+        await this._acquireGet();
+        let r;
+        try {
+          r = await this.client.invokeWithSender(new Api.upload.GetFile({
+            location: loc,
+            offset: bigInt(offset),
+            limit: CHUNK,
+            precise: false,
+            cdnSupported: false,
+          }), sender);
+        } finally { this._releaseGet(); }
+        const buf = Buffer.from(r.bytes);
+        this._chunkPut(cacheKey, buf);
+        return buf;
       } catch (e) {
         const m = e.errorMessage || '';
         if (e.code === 'ENOENT') throw e;

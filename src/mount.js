@@ -79,15 +79,15 @@ class Mounter {
 
   hasRclone() { return fs.existsSync(this.rclonePath); }
 
-  async mount({ letter, port, token, label, cacheSizeGB, comCache, transfers }) {
+  async mount({ letter, port, token, label, cacheSizeGB, comCache, resumeUploads, transfers }) {
     letter = String(letter || 'T').replace(/[^A-Za-z]/g, '').toUpperCase().slice(0, 1) || 'T';
     if (await driveExists(letter)) throw new Error(`Drive ${letter}: is already in use. Pick another one.`);
-    if (this.hasRclone() && winfspInstalled()) return this._mountRclone({ letter, port, token, label, cacheSizeGB, comCache, transfers });
+    if (this.hasRclone() && winfspInstalled()) return this._mountRclone({ letter, port, token, label, cacheSizeGB, comCache, resumeUploads, transfers });
     if (!winfspInstalled()) this.log('WinFsp not found — using the native Windows mode (50 MB limit per file).');
     return this._mountNetUse({ letter, port });
   }
 
-  async _mountRclone({ letter, port, token, label, cacheSizeGB, comCache, transfers }) {
+  async _mountRclone({ letter, port, token, label, cacheSizeGB, comCache, resumeUploads, transfers }) {
     fs.mkdirSync(this.cacheDir, { recursive: true });
     // rclone buffers uploads in a temp folder. Without --temp-dir it uses the Windows temp
     // folder on C:, which can hold gigabytes during large copies. Keep it next to the cache.
@@ -99,9 +99,15 @@ class Mounter {
       `--webdav-bearer-token=${token}`,
       '--webdav-vendor=other',
       `--temp-dir=${tmpRclone}`,
-      // Padrão: envio direto (cache desligado). A cópia do Windows vai direto para o Telegram, sem gravar
-      // nada no disco local. "Com cache" (opção) guarda cópias no disco e permite editar arquivos na unidade.
-      ...(comCache ? ['--vfs-cache-mode=full', `--vfs-cache-max-size=${cacheSizeGB || 10}G`, '--vfs-cache-max-age=168h', '--vfs-write-back=3s', '--vfs-read-ahead=32M'] : ['--vfs-cache-mode=off']),
+      // Direct: stream straight to Telegram, nothing on disk (no resume).
+      // Resume: keep the file in the local cache until Telegram confirms it, so an interrupted
+      // upload (app closed) is retried automatically on the next mount.
+      // Cache: full VFS cache, also lets you edit files right on the drive.
+      ...(comCache
+        ? ['--vfs-cache-mode=full', `--vfs-cache-max-size=${cacheSizeGB || 10}G`, '--vfs-cache-max-age=168h', '--vfs-write-back=3s', '--vfs-read-ahead=32M']
+        : resumeUploads
+          ? ['--vfs-cache-mode=writes', `--vfs-cache-max-size=${cacheSizeGB || 10}G`, '--vfs-cache-max-age=168h', '--vfs-write-back=3s', '--vfs-cache-poll-interval=15s']
+          : ['--vfs-cache-mode=off']),
       '--vfs-read-chunk-size=16M',
       '--vfs-read-chunk-size-limit=256M',
       '--buffer-size=1M', // ícones/miniaturas leem pouco: não puxar 16 MB adiantados de cada arquivo
@@ -118,7 +124,7 @@ class Mounter {
       '--no-checksum',
       `--config=${this._emptyConf()}`,
     ];
-    this.log('Mounting with rclone at', `${letter}:`, comCache ? '(with disk cache)' : '(direct upload, no disk cache)');
+    this.log('Mounting with rclone at', `${letter}:`, comCache ? '(with disk cache)' : resumeUploads ? '(resume-safe upload cache)' : '(direct upload, no disk cache)');
     const proc = spawn(this.rclonePath, args, {
       windowsHide: true,
       stdio: ['ignore', 'pipe', 'pipe'],

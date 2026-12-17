@@ -45,6 +45,11 @@ function registrar(line) {
   try { fs.appendFileSync(arqRegistro, line + '\r\n'); } catch {}
 }
 
+// A transient error in one transfer (for example a player closing the data connection) must never
+// take the whole app down. Log it and keep running.
+process.on('uncaughtException', (e) => { try { registrar('uncaughtException: ' + ((e && e.stack) || e)); } catch {} });
+process.on('unhandledRejection', (e) => { try { registrar('unhandledRejection: ' + ((e && (e.stack || e.message)) || e)); } catch {} });
+
 function chaveLocal() {
   const p = path.join(dataDir, 'chave-local.bin');
   try { const k = fs.readFileSync(p); if (k.length === 32) return k; } catch {}
@@ -352,7 +357,7 @@ ipcMain.handle('opcoes', wrap(() => ({
   autoStart: app.getLoginItemSettings(LOGIN_ITEM).openAtLogin,
   cacheSizeGB: config.cacheSizeGB || 10,
   miniaturas: config.miniaturas !== false,
-  modoEnvio: config.modoEnvio === 'cache' ? 'cache' : 'direto',
+  modoEnvio: config.modoEnvio === 'cache' ? 'cache' : config.modoEnvio === 'direto' ? 'direto' : 'resume',
   cachePreviasMB: engine._limitePrevias(),
   pastaCache: engine._pastaCache(),
   pastaCachePadrao: !config.pastaCache,

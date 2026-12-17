@@ -61,6 +61,13 @@ class Engine {
     this.index.onChange = () => { this._scheduleBackup(); this._emit(); };
     this.pastas = new Pastas(this);
     this.transfers = new TransferManager({ engine: this, log: this.log });
+    // One-time: switch to the resume-safe upload mode (keeps a temp copy so interrupted uploads
+    // continue after the app is closed). Users who picked the full cache keep it.
+    if (this.config.modoEnvioMigrado !== true) {
+      if (this.config.modoEnvio !== 'cache') this.config.modoEnvio = 'resume';
+      this.config.modoEnvioMigrado = true;
+      this.saveConfig(this.config);
+    }
     this.ftp = null;         // FtpServer instance when running
     this._ftpError = null;
   }
@@ -221,7 +228,7 @@ class Engine {
       mounted: this.mounter.letter ? { letter: this.mounter.letter, mode: this.mounter.mode } : null,
       letter: this.config.letter || 'T',
       cacheSizeGB: this.config.cacheSizeGB || 10,
-      modoEnvio: this.config.modoEnvio === 'cache' ? 'cache' : 'direto',
+      modoEnvio: this.config.modoEnvio === 'cache' ? 'cache' : this.config.modoEnvio === 'direto' ? 'direto' : 'resume',
       pastaCache: this._pastaCache(),
       cachePreviasMB: this._limitePrevias(),
       cifra: this._cifraInfo(),
@@ -858,10 +865,10 @@ class Engine {
       const pref = this.config.letter || 'T';
       if (!livres.includes(pref) && livres.length) { this.config.letter = livres.includes('T') ? 'T' : livres[livres.length - 1]; this.saveConfig(this.config); }
     }
-    const r = await this.mounter.mount({ letter: this.config.letter || 'T', port: this.server.port, token: this.token, label: 'TeleDrive', cacheSizeGB: this.config.cacheSizeGB, comCache: this.config.modoEnvio === 'cache', transfers: this.config.transfersConcurrency || 2 });
+    const r = await this.mounter.mount({ letter: this.config.letter || 'T', port: this.server.port, token: this.token, label: 'TeleDrive', cacheSizeGB: this.config.cacheSizeGB, comCache: this.config.modoEnvio === 'cache', resumeUploads: this.config.modoEnvio === 'resume', transfers: this.config.transfersConcurrency || 2 });
     this.status = 'montado';
     if (r.mode === 'rclone' && this.config.miniaturas !== false) this.miniaturas.iniciar();
-    this._limparDisco(r.mode === 'rclone' && this.config.modoEnvio === 'cache');
+    this._limpiarDisco(r.mode === 'rclone' && (this.config.modoEnvio === 'cache' || this.config.modoEnvio === 'resume'));
     this.log(`Drive ${r.letter}: mounted (${r.mode === 'rclone' ? 'full mode' : 'native mode'}).`);
     this._emit();
     return this.state();
@@ -923,8 +930,9 @@ class Engine {
   setOpcoesCache({ modoEnvio, cachePreviasMB, pastaCache }) {
     let remontar = false;
     if (modoEnvio !== undefined) {
-      const m = modoEnvio === 'cache' ? 'cache' : 'direto';
-      if ((this.config.modoEnvio === 'cache' ? 'cache' : 'direto') !== m) remontar = true;
+      const m = modoEnvio === 'cache' ? 'cache' : modoEnvio === 'direto' ? 'direto' : 'resume';
+      const atual = this.config.modoEnvio === 'cache' ? 'cache' : this.config.modoEnvio === 'direto' ? 'direto' : 'resume';
+      if (atual !== m) remontar = true;
       this.config.modoEnvio = m;
     }
     if (pastaCache !== undefined) {
@@ -934,7 +942,7 @@ class Engine {
         this.config.pastaCache = nova || undefined;
         this.mounter.cacheDir = path.join(this._pastaCache(), 'cache');
         if (this.tg && this.tg.previas) { this.tg.previas.limpar().catch(() => {}); }
-        remontar = remontar || this.config.modoEnvio === 'cache';
+        remontar = remontar || this.config.modoEnvio === 'cache' || this.config.modoEnvio === 'resume';
         this._trocarPrevias = true;
       }
     }

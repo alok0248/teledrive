@@ -223,7 +223,7 @@ $('letra').addEventListener('focus', () => api.letras());
 
 let pastaCacheEscolhida; // undefined = unchanged; '' = default
 const modoEscolhido = () => (document.querySelector('input[name=modoEnvio]:checked') || {}).value || 'direto';
-const atualizaModo = () => $('lblCache').classList.toggle('oculto', modoEscolhido() !== 'cache');
+const atualizaModo = () => { const m = modoEscolhido(); $('lblCache').classList.toggle('oculto', !(m === 'cache' || m === 'resume')); };
 document.querySelectorAll('input[name=modoEnvio]').forEach((r) => r.addEventListener('change', atualizaModo));
 async function carregarOpcoes() {
   const o = await chamar(null, 'opcoes');

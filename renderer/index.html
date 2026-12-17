@@ -248,8 +248,9 @@
       <label class="chave"><input type="checkbox" id="optAutoMount"> Mount the drive automatically on startup</label>
       <label class="chave"><input type="checkbox" id="optAutoStart"> Start with Windows (minimized to the tray)</label>
       <h2>How copies go to Telegram</h2>
-      <label class="chave opcao"><input type="radio" name="modoEnvio" value="direto"><span><b>Direct upload (recommended)</b><br><small>The file goes straight to Telegram while you copy. Nothing is stored on drive C:. The Windows copy window moves at the real upload pace, so it can take longer.</small></span></label>
-      <label class="chave opcao"><input type="radio" name="modoEnvio" value="cache"><span><b>With disk cache</b><br><small>The copy finishes fast and the upload continues in the background. It also lets you edit files right on the drive (Word, Excel). It uses space in the cache folder.</small></span></label>
+      <label class="chave opcao"><input type="radio" name="modoEnvio" value="resume"><span><b>Resume-safe upload (recommended)</b><br><small>The copy finishes fast and stays in a temporary local copy until Telegram confirms it. If the app is closed mid-upload, it continues automatically the next time it starts. Uses disk space equal to the file while uploading.</small></span></label>
+      <label class="chave opcao"><input type="radio" name="modoEnvio" value="direto"><span><b>Direct upload (no disk)</b><br><small>The file goes straight to Telegram while you copy and nothing is stored on drive C:. An interrupted copy cannot resume automatically.</small></span></label>
+      <label class="chave opcao"><input type="radio" name="modoEnvio" value="cache"><span><b>With disk cache (edit on the drive)</b><br><small>Keeps files in the cache and lets you edit them right on the drive (Word, Excel). Also resumes interrupted uploads.</small></span></label>
       <label id="lblCache" class="oculto">Maximum upload cache size (GB)<input id="optCache" type="number" min="1" max="500"></label>
       <label>Uploads at a time<input id="optTransfers" type="number" min="1" max="6" value="2"></label>
       <p class="dica">How many files are uploaded in parallel when you copy several onto the drive (1 = one by one).</p>
