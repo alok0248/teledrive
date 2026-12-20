@@ -13,6 +13,9 @@ const { keyOf, parentOf, baseOf, norm } = require('./index-store');
 const { nomeSeguro, chaveDaParte, PASTA_RAIZ } = require('./sync');
 
 const ESPERA_LEGENDA = 10 * 60 * 1000; // arquivos enviados pela unidade de outro PC: espera o índice dele chegar
+// Caption of a split upload made by the drive: "📁 /software/file.iso (part 1/4)" (older builds: "parte").
+const RE_LEGENDA_PARTE = /^📁\s*(.*?)\s*\((?:part|parte)\s+(\d+)(?:\s*\/\s*(\d+))?\)\s*$/i;
+const ESPERA_PARTES = 3 * 60 * 60 * 1000; // max wait for the remaining parts of an upload still in progress
 const tag = (pt) => chaveDaParte(pt) || 'tdc:' + pt.msgId;
 
 class Pastas {
@@ -219,6 +222,55 @@ class Pastas {
     }
   }
 
+  /**
+   * Repairs the damage done by older builds that imported split-upload captions like
+   * "📁 /software/file.iso (part 1/4)" as folders ("file.iso (part 1" containing "4)").
+   * Removes those bogus entries, clears the false tombstone and rewinds the channel scan so
+   * the next import() rebuilds the parts as a single file with the original name.
+   */
+  repararPartes() {
+    const RE_DIR = /^(.+) \((?:part|parte) \d+$/i; // "file.iso (part 1"
+    const RE_FIL = /^\d+\)$/;                       // "4)" — the tail of "(part 1/4)"
+    let mexidos = 0;
+    for (const e of Object.values(this.mapa())) {
+      if (!e || e.off || !e.ref) continue;
+      const suspeitos = [];
+      const walk = (k) => {
+        for (const ck of this.index.children.get(k) || []) {
+          const n = this.index.nodes.get(ck);
+          if (!n || n.type !== 'dir') continue;
+          const m = RE_DIR.exec(baseOf(n.path));
+          if (m && this.index.list(n.path).some((f) => f.type === 'file' && RE_FIL.test(baseOf(f.path)))) {
+            suspeitos.push({ dir: n, origBase: m[1] });
+            continue;
+          }
+          walk(ck);
+        }
+      };
+      const top = this.topo(e.path);
+      if (top) walk(keyOf(top));
+      if (!suspeitos.length) continue;
+      let menorMsg = Infinity;
+      for (const s of suspeitos) {
+        const orig = parentOf(s.dir.path) + '/' + s.origBase;
+        delete this.index.meta.tombstones?.[keyOf(orig)];
+        for (const f of this.index.list(s.dir.path)) {
+          if (f.type !== 'file' || !RE_FIL.test(baseOf(f.path))) continue;
+          for (const pt of f.parts || []) if (pt.msgId) menorMsg = Math.min(menorMsg, pt.msgId);
+        }
+        try { this.index.remove(s.dir.path); mexidos++; } catch { }
+      }
+      if (!Object.keys(this.index.meta.tombstones || {}).length) delete this.index.meta.tombstones;
+      if (menorMsg !== Infinity) {
+        const alvo = Math.max(0, menorMsg - 1);
+        if ((e.lastId || 0) > alvo) e.lastId = alvo;
+      }
+      this.index.changed();
+    }
+    if (mexidos) this.log(`Repaired ${mexidos} broken multi-part entr${mexidos === 1 ? 'y' : 'ies'} — rebuilding them as single files.`);
+    return mexidos;
+  }
+
   /** Traz para as pastas o que foi enviado direto nos canais (pelo celular, por exemplo). */
   async importar() {
     const conhecidas = new Set();
@@ -229,6 +281,7 @@ class Pastas {
       if (!this.index.get(e.path)) this.index.mkdirp(e.path, true);
       const ck = 'c' + e.ref.id;
       let maior = e.lastId || 0, novos = 0, menorAdiado = Infinity;
+      const partes = new Map(); // original path -> [{ indice, totalPartes, msg, info, mtime }]
       for await (const { msg, info } of this.tg.varrerCanal(e.ref, e.lastId || 0)) {
         maior = Math.max(maior, msg.id);
         if (!info || conhecidas.has(ck + ':' + msg.id)) continue;
@@ -236,8 +289,19 @@ class Pastas {
         let destino = `${e.path}/${nomeSeguro(info.name, 'file_' + msg.id)}`;
         if (legenda.startsWith('🔒 ')) continue; // arquivo cifrado enviado pela unidade: só o índice sabe o nome
         if (legenda.startsWith('📁 ')) {
+          const mp = legenda.match(RE_LEGENDA_PARTE);
+          if (mp) {
+            // Split upload made by the drive (Telegram caps a message at 2 GB): collect every part
+            // and rebuild the single file at its original path, keeping the original name.
+            const orig = norm(mp[1].trim());
+            const rel = orig.split('/').slice(2).join('/');
+            if (!rel) continue;
+            const dest = `${e.path}/${rel.split('/').map((s) => nomeSeguro(s)).join('/')}`;
+            if (!partes.has(dest)) partes.set(dest, []);
+            partes.get(dest).push({ indice: Number(mp[2]), totalPartes: Number(mp[3] || 0), msg, info, mtime: (msg.date || 0) * 1000 || Date.now() });
+            continue;
+          }
           // enviado pela unidade (talvez em outro PC): espera o índice de lá; depois recupera no caminho original
-          if (/\(parte \d+(\/\d+)?\)$/.test(legenda)) continue;
           if (Date.now() - msg.date * 1000 < ESPERA_LEGENDA) { menorAdiado = Math.min(menorAdiado, msg.id); continue; }
           const orig = norm(legenda.slice(2).trim());
           const rel = orig.split('/').slice(2).join('/');
@@ -256,6 +320,36 @@ class Pastas {
         if (info.thumb) parte.thumb = info.thumb;
         this.index.putFile(p, { size: info.size, parts: [parte], mtime });
         conhecidas.add(ck + ':' + msg.id);
+        novos++; total++;
+      }
+      for (const [dest, lista] of partes) {
+        const totalPartes = Math.max(0, ...lista.map((x) => x.totalPartes));
+        const porIndice = new Map();
+        for (const x of lista) { const cur = porIndice.get(x.indice); if (!cur || x.mtime >= cur.mtime) porIndice.set(x.indice, x); }
+        const indices = [...porIndice.keys()].sort((a, b) => a - b);
+        const completo = totalPartes > 1 && indices.length === totalPartes && indices[0] === 1 && indices[indices.length - 1] === totalPartes;
+        if (!completo) {
+          // upload still running elsewhere: retry later, but don't wait forever on a failed upload
+          const maisAntigo = Math.min(...lista.map((x) => x.mtime));
+          if (Date.now() - maisAntigo < ESPERA_PARTES) menorAdiado = Math.min(menorAdiado, ...lista.map((x) => x.msg.id));
+          continue;
+        }
+        const ts = indices.map((i) => porIndice.get(i));
+        const mtime = Math.max(...ts.map((x) => x.mtime));
+        const tombAt = this.index.meta.tombstones?.[keyOf(dest)] || 0;
+        if (tombAt >= mtime) { ts.forEach((x) => conhecidas.add(ck + ':' + x.msg.id)); continue; }
+        const dir = parentOf(dest);
+        const dn = this.index.get(dir);
+        if (dn && dn.type !== 'dir') continue;
+        this.index.mkdirp(dir, true);
+        const parts = ts.map((x) => {
+          const pt = { msgId: x.msg.id, size: x.info.size, chat: e.ref, dono: true };
+          if (x.info.thumb) pt.thumb = x.info.thumb;
+          return pt;
+        });
+        const size = parts.reduce((a, x) => a + (x.size || 0), 0);
+        this.index.putFile(dest, { size, parts, mtime });
+        ts.forEach((x) => conhecidas.add(ck + ':' + x.msg.id));
         novos++; total++;
       }
       if (menorAdiado !== Infinity) maior = Math.max(e.lastId || 0, Math.min(maior, menorAdiado - 1));

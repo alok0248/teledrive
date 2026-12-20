@@ -209,7 +209,7 @@ async function quitApp() {
 }
 
 app.whenReady().then(async () => {
-  app.setAppUserModelId('com.teledrive.app');
+  app.setAppUserModelId(VARIANTE === 'public' ? 'com.teledrive.app.public' : 'com.teledrive.app');
   config = loadConfig();
   engine = new Engine({
     dataDir, rclonePath, config,
@@ -340,6 +340,7 @@ ipcMain.handle('escolherArquivosEnvio', wrap(async () => {
 }));
 ipcMain.handle('enfileirarEnvio', wrap(async (paths, folder) => engine.enqueueUploads(paths, folder)));
 ipcMain.handle('transferAcao', wrap(async (id, what) => engine.transferAction(id, what)));
+ipcMain.handle('stageAcao', wrap(async (dest, what) => engine.stageAction(dest, what)));
 ipcMain.handle('definirConcorrencia', wrap(async (n) => engine.setTransfersConcurrency(n)));
 ipcMain.handle('pausarTudo', wrap(async () => { engine.pauseAllTransfers(); return true; }));
 ipcMain.handle('retomarTudo', wrap(async () => { engine.resumeAllTransfers(); return true; }));

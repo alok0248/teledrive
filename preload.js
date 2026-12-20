@@ -35,6 +35,7 @@ contextBridge.exposeInMainWorld('api', {
   escolherArquivosEnvio: call('escolherArquivosEnvio'),
   enfileirarEnvio: call('enfileirarEnvio'),
   transferAcao: call('transferAcao'),
+  stageAcao: call('stageAcao'),
   definirConcorrencia: call('definirConcorrencia'),
   pausarTudo: call('pausarTudo'),
   retomarTudo: call('retomarTudo'),

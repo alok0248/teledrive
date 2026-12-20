@@ -120,6 +120,7 @@
       </div>
       <p class="dica">Copy files onto the drive as usual - they upload automatically. Set "Uploads at a time" (one by one = 1) in Options.</p>
       <div id="transfers" class="atividade"></div>
+      <div id="stagedUploads" class="atividade"></div>
       <div id="atividade" class="atividade"><p class="vazio">No transfers right now.</p></div>
     </div>
     <div class="aviso oculto" id="avisoWinfsp">
@@ -235,7 +236,7 @@
       <p class="dica">Create a login for each person or device. A <b>read-only</b> user can open and download files but cannot upload, delete, rename or create folders.</p>
       <div class="linha">
         <label>Username<input id="ftpNovoUser" placeholder="e.g. alice" autocomplete="off" spellcheck="false"></label>
-        <label>Password<input id="ftpNovaSenha" type="password" placeholder="at least 4 characters" autocomplete="new-password"></label>
+        <label>Password<input id="ftpNovaSenha" type="password" placeholder="at least 8 characters" autocomplete="new-password"></label>
         <label>Permission<select id="ftpNovaPerm"><option value="rw">Read &amp; write</option><option value="ro">Read-only</option></select></label>
         <button class="prim" id="ftpAddUser">Add user</button>
       </div>
@@ -347,7 +348,7 @@
 
 <footer class="rodape">
   <span>By <b>headhuntrr</b> · Based on dimzfrantic → Xerife TeleDisco</span>
-  <span id="versaoApp">v0.0.008</span>
+  <span id="versaoApp">v0.0.010</span>
 </footer>
 <script type="module" src="app.js"></script>
 </body>

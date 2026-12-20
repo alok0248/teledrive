@@ -3,11 +3,26 @@
 // concurrency, live speed, and pause / resume / stop / remove / delete-from-drive.
 // Mount-driven copies (rclone -> WebDAV) are shown by DriveServer separately; this queue is
 // what the app itself controls, so pause/resume only applies to its own items.
+//
+// Uploads go through src/upload.js (the same path as the mounted drive), so part splitting,
+// encryption and folder = private channel routing apply here too. All file access is async:
+// no fs.*Sync calls, which would freeze the main process during big transfers.
 const fs = require('fs');
 const path = require('path');
+const { norm } = require('./index-store');
+const { enviarArquivo } = require('./upload');
 
 let seq = 0;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function escreverTudo(fh, buf) {
+  let off = 0;
+  while (off < buf.length) {
+    const { bytesWritten } = await fh.write(buf, off, buf.length - off);
+    if (!bytesWritten) throw new Error('Could not write to the destination file');
+    off += bytesWritten;
+  }
+}
 
 class TransferManager {
   constructor({ engine, log }) {
@@ -50,15 +65,17 @@ class TransferManager {
     if (changed) this._emit();
   }
 
-  addUploads(localPaths, folder) {
-    const dir = String(folder || '/Uploads').replace(/\\/g, '/').replace(/\/+$/, '') || '/Uploads';
+  async addUploads(localPaths, folder) {
+    const dir = norm(folder || '/Uploads');
     const ids = [];
     for (const p of (localPaths || [])) {
-      let size = 0; try { size = fs.statSync(p).size; } catch { continue; }
+      const st = await fs.promises.stat(p).catch(() => null);
+      const size = st && st.isFile() ? st.size : 0;
       if (!size) continue;
+      const remote = norm(dir + '/' + path.basename(p));
       const it = {
         id: 't' + (++seq), dir: 'up', name: path.basename(p), type: 'file', local: p,
-        remote: dir + '/' + path.basename(p), size, done: 0, speed: 0, status: 'queued', error: null, msgIds: [],
+        remote, size, done: 0, speed: 0, status: 'queued', error: null, msgIds: [],
       };
       this.items.push(it); ids.push(it.id);
     }
@@ -67,9 +84,10 @@ class TransferManager {
   }
 
   addDownload(remote, localDest) {
+    const rp = norm(remote);
     const it = {
-      id: 't' + (++seq), dir: 'down', name: path.posix.basename(String(remote).replace(/\\/g, '/')),
-      type: 'file', remote, localDest, size: 0, done: 0, speed: 0, status: 'queued', error: null, msgIds: [],
+      id: 't' + (++seq), dir: 'down', name: path.posix.basename(rp),
+      type: 'file', remote: rp, localDest, size: 0, done: 0, speed: 0, status: 'queued', error: null, msgIds: [],
     };
     this.items.push(it); this._emit(); this._pump();
     return it.id;
@@ -92,9 +110,11 @@ class TransferManager {
     if (what === 'delete') {
       Promise.resolve().then(async () => {
         try {
-          const ids = (it.msgIds || []).slice();
-          try { this.engine.index.remove(it.remote); this.engine.index.saveNow(); this.engine.index.changed(); } catch { /* not in index */ }
-          if (ids.length && this.engine.tg) { try { await this.engine.tg.deleteMessages(ids, null); } catch { /* already gone */ } }
+          const p = norm(it.remote);
+          let removed = [];
+          try { removed = this.engine.index.remove(p); this.engine.index.saveNow(); this.engine.index.changed(); } catch { /* not in index */ }
+          if (removed.length && this.engine.apagarOrfas) await this.engine.apagarOrfas(removed);
+          else if (removed.length && this.engine.tg) await this.engine.tg.deleteMessages(removed.map((x) => x.msgId), null).catch(() => {});
         } finally { it._remove = true; this._emit(); }
       });
     }
@@ -124,38 +144,41 @@ class TransferManager {
     if (it._ctrl.canceled) throw new Error('canceled');
   }
 
+  _uploadKey() {
+    const cfg = (this.engine && this.engine.config) || {};
+    const tg = this.engine && this.engine.tg;
+    return cfg.cifrar && tg && tg.chave ? tg.chave : null;
+  }
+
+  async _channelRef(p) {
+    const pastas = this.engine && this.engine.pastas;
+    if (!pastas || typeof pastas.canalPara !== 'function') return null;
+    try { return await pastas.canalPara(p); } catch { return null; }
+  }
+
   async _runUpload(it) {
     if (!this.engine.tg || !this.engine.tg.peer) { it.status = 'error'; it.error = 'sign in to Telegram first'; this._emit(); return; }
     it.status = 'active';
-    const st = fs.statSync(it.local);
+    const p = norm(it.remote);
+    const st = await fs.promises.stat(it.local).catch(() => null);
+    if (!st || !st.isFile()) { it.status = 'error'; it.error = 'local file not found'; this._emit(); return; }
     it.size = st.size;
-    const envio = this.engine.tg.novoEnvio({ nome: path.basename(it.remote), tamanho: st.size, onProgress: (n) => { it.done = Math.max(it.done, Math.min(it.size, n)); } });
-    const fd = fs.openSync(it.local, 'r');
-    const CHUNK = 512 * 1024; const buf = Buffer.allocUnsafe(CHUNK);
     try {
-      let read = 0;
-      while (read < it.size) {
-        await this._gate(it);
-        const n = fs.readSync(fd, buf, 0, Math.min(CHUNK, it.size - read), read);
-        if (!n) break;
-        await envio.escrever(buf.subarray(0, n));
-        read += n;
-        it.done = Math.max(it.done, read);
-      }
-      await this._gate(it);
-      const r = await envio.concluir(`\u{1F4C1} ${it.remote}`);
-      it.msgIds = [r.msgId];
-      this.engine.index.mkdirp(path.posix.dirname(it.remote), true);
-      this.engine.index.putFile(it.remote, { size: r.size, parts: [{ msgId: r.msgId, size: r.size }], mtime: Date.now() });
-      this.engine.index.saveNow(); this.engine.index.changed();
+      const ref = await this._channelRef(p);
+      const r = await enviarArquivo({
+        storage: this.engine.tg, index: this.engine.index, remotePath: p, localPath: it.local,
+        ref, chave: this._uploadKey(), log: this.log,
+        onProgress: (n) => { it.done = Math.max(it.done, Math.min(it.size, n)); },
+        wait: () => this._gate(it),
+      });
+      it.msgIds = r.parts.map((x) => x.msgId);
       it.done = it.size; it.status = 'done';
-      this.log(`Uploaded ${it.remote} (${(it.size / 1048576).toFixed(1)} MB).`);
+      this.log(`Uploaded ${p} (${(it.size / 1048576).toFixed(1)} MB${this._uploadKey() ? ', encrypted' : ''}).`);
     } catch (e) {
-      try { envio.cancelar(); } catch { /* ignore */ }
       const stopped = (it._ctrl && it._ctrl.canceled) || e.message === 'canceled';
       it.status = stopped ? 'canceled' : 'error';
       if (!stopped) it.error = e.message || String(e);
-    } finally { try { fs.closeSync(fd); } catch { } this._emit(); }
+    } finally { this._emit(); }
   }
 
   async _runDownload(it) {
@@ -164,21 +187,29 @@ class TransferManager {
     const node = this.engine.index.get(it.remote);
     if (!node || node.type !== 'file') { it.status = 'error'; it.error = 'not in the drive'; this._emit(); return; }
     it.size = node.size || 0; it.done = 0;
-    fs.mkdirSync(path.dirname(it.localDest), { recursive: true });
-    const fd = fs.openSync(it.localDest, 'w');
+    const dest = it.localDest;
+    const tmp = dest + '.tmp';
+    let fh = null;
     try {
+      await fs.promises.mkdir(path.dirname(dest), { recursive: true });
+      fh = await fs.promises.open(tmp, 'w');
       for (const part of node.parts || []) {
         for await (const buf of this.engine.tg.readRange(part, 0, part.size - 1)) {
           await this._gate(it);
-          fs.writeSync(fd, buf); it.done += buf.length;
+          await escreverTudo(fh, buf);
+          it.done += buf.length;
         }
       }
+      await fh.close(); fh = null;
+      await fs.promises.rename(tmp, dest);
       it.status = 'done';
     } catch (e) {
+      if (fh) { try { await fh.close(); } catch { /* ignore */ } }
+      await fs.promises.rm(tmp, { force: true }).catch(() => {});
       const stopped = it._ctrl && it._ctrl.canceled;
       it.status = stopped ? 'canceled' : 'error';
       if (!stopped) it.error = e.message || String(e);
-    } finally { try { fs.closeSync(fd); } catch { } this._emit(); }
+    } finally { this._emit(); }
   }
 
   clearFinished() {

@@ -6,8 +6,8 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { norm, parentOf, baseOf, tagParte: tagMsg } = require('./index-store');
+const { PART_SIZE, enviarFluxo } = require('./upload');
 
-const PART_SIZE = 1900 * 1024 * 1024; // abaixo do limite de 2 GB por arquivo do Telegram
 const FAKE_TOTAL = 1024 ** 5; // 1 PB: o Windows mostra a unidade como "infinita"
 
 const esc = (s) => String(s).replace(/[<>&'"]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', "'": '&apos;', '"': '&quot;' }[c]));
@@ -40,9 +40,59 @@ class DriveServer {
     this.carenciaApagar = 2 * 60 * 1000; // versão antiga de um arquivo substituído: apaga depois de 2 min
     this.paused = false;
     this.uploadHold = false;                              // true while a video is streaming (uploads paused)
+    this.staged = new Map();                              // norm(path) -> { tempPath, size } while awaiting Telegram
     this.playbackPriority = playbackPriority !== false;   // give playback priority over uploads
     this._holdTimer = null;
     this.active = new Map(); // id -> {type, name, done, total}
+  }
+
+  /** A file was written to a local temp file and will be uploaded to Telegram in the background. */
+  marcarStaged(p, tempPath, size) {
+    const n = norm(p);
+    try { this.index.mkdirp(parentOf(n)); } catch { }
+    this.staged.set(n, { tempPath, size });
+    try { this.index.putFile(n, { size, parts: [], mtime: Date.now() }); } catch { }
+    const node = this.index.get(n);
+    if (node) node.staged = true;
+    this.onActivity();
+  }
+  limparStaged(p) {
+    const n = norm(p);
+    const stg = this.staged.get(n);
+    this.staged.delete(n);
+    if (stg) { try { fs.rmSync(stg.tempPath, { force: true }); } catch { } }
+    const node = this.index.get(n);
+    if (node && node.staged) delete node.staged;
+    this.onActivity();
+  }
+
+  /** Serves a staged file (still in the temp folder) with Range support, so it opens right away. */
+  _serveStaged(req, res, node, stg) {
+    const size = stg.size || node.size || 0;
+    let start = 0, end = size - 1, status = 200;
+    const range = req.headers.range;
+    if (range && size > 0) {
+      const m = /bytes=(\d*)-(\d*)/.exec(range);
+      if (m) {
+        if (m[1] === '') { start = Math.max(size - Number(m[2]), 0); }
+        else { start = Number(m[1]); if (m[2] !== '') end = Math.min(Number(m[2]), size - 1); }
+        if (start >= size || start > end) { res.writeHead(416, { 'Content-Range': `bytes */${size}` }); return res.end(); }
+        status = 206;
+      }
+    }
+    const ext = path.extname(node.path).toLowerCase();
+    const headers = {
+      'Content-Type': MIME[ext] || 'application/octet-stream',
+      'Content-Length': size === 0 ? 0 : end - start + 1,
+      'Accept-Ranges': 'bytes',
+      'Last-Modified': new Date(node.mtime || Date.now()).toUTCString(),
+    };
+    if (status === 206) headers['Content-Range'] = `bytes ${start}-${end}/${size}`;
+    res.writeHead(status, headers);
+    if (req.method === 'HEAD' || size === 0) return res.end();
+    const stream = fs.createReadStream(stg.tempPath, { start, end });
+    stream.on('error', () => { try { res.destroy(); } catch { } });
+    stream.pipe(res);
   }
 
   listen(port = 0) {
@@ -113,8 +163,9 @@ class DriveServer {
 
   async _handle(req, res) {
     if (this.token) {
-      const auth = req.headers.authorization || '';
-      if (auth !== `Bearer ${this.token}`) { res.writeHead(401, { 'WWW-Authenticate': 'Bearer' }); return res.end(); }
+      const auth = Buffer.from(req.headers.authorization || '');
+      const want = Buffer.from(`Bearer ${this.token}`);
+      if (auth.length !== want.length || !crypto.timingSafeEqual(auth, want)) { res.writeHead(401, { 'WWW-Authenticate': 'Bearer' }); return res.end(); }
     }
     const p = this._pathOf(req);
     res.setHeader('DAV', '1,2');
@@ -191,6 +242,10 @@ class DriveServer {
   async _get(req, res, p) {
     const node = this.index.get(p);
     if (!node) { res.writeHead(404); return res.end(); }
+    if (node.type !== 'dir') {
+      const stg = this.staged.get(norm(p));
+      if (stg) return this._serveStaged(req, res, node, stg);
+    }
     if (node.type === 'dir') {
       const items = this.index.list(p).map((c) => `<li><a href="${esc(hrefOf(c.path, c.type === 'dir'))}">${esc(baseOf(c.path))}${c.type === 'dir' ? '/' : ''}</a></li>`).join('');
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
@@ -273,64 +328,35 @@ class DriveServer {
     const existing = this.index.get(p);
     if (existing && existing.type === 'dir') { await this._readBody(req); res.writeHead(405); return res.end(); }
 
-    // Envio direto: o que chega da unidade vai na hora para o Telegram, sem passar por arquivo no disco.
-    // Arquivos acima de 1,9 GB viram várias mensagens (limite de 2 GB por arquivo do Telegram).
+    // Direct upload: bytes from the drive go straight to Telegram, with no file on disk.
+    // Files above 1.9 GB become several messages (see src/upload.js).
     const name = baseOf(p);
     const cl = req.headers['content-length'];
     const total = cl !== undefined && /^\d+$/.test(cl) ? Number(cl) : null;
-    const nPartes = total !== null ? Math.max(1, Math.ceil(total / PART_SIZE)) : null;
     const chave = this.ganchos.chaveCifra ? this.ganchos.chaveCifra() : null;
-    const parts = [];
     const t = this._track('enviando', name, total || 0);
-    let ref = null, envio = null, noEnvio = 0, enviadoAntes = 0;
+    let ref = null, fim = false;
+    let parts, size;
     try {
       ref = this.ganchos.canalPara ? await this.ganchos.canalPara(p) : null;
-      const abrir = () => {
-        const i = parts.length;
-        const tam = total !== null ? Math.min(PART_SIZE, total - i * PART_SIZE) : null;
-        const multi = nPartes === null ? null : nPartes > 1;
-        const nomeTg = chave ? `${crypto.randomBytes(8).toString('hex')}.tdc` : (multi || (multi === null && i > 0) ? `${name}.parte${String(i + 1).padStart(3, '0')}` : name);
-        envio = this.storage.novoEnvio({ nome: nomeTg, tamanho: tam, ref, cifrar: chave, onProgress: (n) => { t.done = enviadoAntes + n; if (Date.now() - (t.aviso || 0) > 1000) { t.aviso = Date.now(); this.onActivity(); } } });
-        noEnvio = 0;
-      };
-      const fechar = async () => {
-        const i = parts.length;
-        const caption = chave ? '🔒 TeleDrive (encrypted file)' : `📁 ${p}${nPartes > 1 || (nPartes === null && i > 0) ? ` (part ${i + 1}${nPartes ? '/' + nPartes : ''})` : ''}`;
-        const r = await envio.concluir(caption);
-        enviadoAntes += r.size;
-        const x = ref ? { msgId: r.msgId, size: r.size, chat: ref, dono: true } : { msgId: r.msgId, size: r.size };
-        if (r.cx) x.cx = r.cx;
-        parts.push(x);
-        envio = null;
-      };
-      let fim = false;
-      req.on('aborted', () => { fim = true; if (t) t.__closed = true; });
-      for await (let chunk of req) {
-        while (chunk.length) {
-          if (!envio) abrir();
+      req.on('aborted', () => { fim = true; t.__closed = true; });
+      const fonte = (async function* () { for await (const chunk of req) yield chunk; })();
+      const r = await enviarFluxo({
+        storage: this.storage, remotePath: p, total, source: fonte, ref, chave,
+        onProgress: (n) => { t.done = n; if (Date.now() - (t.aviso || 0) > 1000) { t.aviso = Date.now(); this.onActivity(); } },
+        wait: async () => {
           await this._waitTurn(t, true);
-          const take = Math.min(chunk.length, PART_SIZE - noEnvio);
-          await envio.escrever(chunk.subarray(0, take));
-          noEnvio += take;
-          chunk = chunk.subarray(take);
-          if (noEnvio >= PART_SIZE) await fechar();
-        }
-      }
-      if (fim || req.aborted) throw new Error('Upload cancelled');
-      if (envio && noEnvio > 0) await fechar();
-      const recebido = parts.reduce((a, x) => a + x.size, 0);
-      if (total !== null && recebido !== total) throw new Error(`Incomplete upload (${recebido} of ${total} bytes)`);
+          if (fim || req.aborted) throw new Error('Upload cancelled');
+        },
+      });
+      parts = r.parts; size = r.size;
     } catch (e) {
-      if (envio) envio.cancelar();
-      // desfaz o que já subiu
-      if (parts.length) this.storage.deleteMessages(parts.map((x) => x.msgId), ref).catch(() => {});
       this._untrack(t);
       throw e;
     }
     this._untrack(t);
 
-    // grava no índice e apaga a versão antiga (se ninguém mais usa)
-    const size = parts.reduce((a, x) => a + x.size, 0);
+    // write to the index and delete the old version (if nothing else uses it)
     const old = this.index.putFile(p, { size, parts });
     const seg = Math.max((Date.now() - t.started) / 1000, 0.1);
     this.log(`Sent to Telegram: ${p} (${(size / 1048576).toFixed(1)} MB in ${Math.round(seg)} s${chave ? ', encrypted' : ''})`);
@@ -363,6 +389,8 @@ class DriveServer {
 
   async _delete(req, res, p) {
     const manter = this.ganchos.antesDeApagar ? this.ganchos.antesDeApagar(p) : false;
+    const stg = this.staged.get(norm(p));
+    if (stg) { this.staged.delete(norm(p)); try { fs.rmSync(stg.tempPath, { force: true }); } catch { } }
     const removed = this.index.remove(p);
     if (!manter) await this._deleteOrphans(removed);
     res.writeHead(204);

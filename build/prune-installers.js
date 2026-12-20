@@ -12,7 +12,7 @@ if (!fs.existsSync(dir)) { console.log('dist-public not found, nothing to prune.
 
 let removed = 0;
 for (const f of fs.readdirSync(dir)) {
-  const m = /^TeleDrive-(\d+\.\d+\.\d+)-(setup|portable)\.exe(\.blockmap)?$/.exec(f);
+  const m = /^TeleDrive-(?:Public-)?(\d+\.\d+\.\d+)-(setup|portable)\.exe(\.blockmap)?$/.exec(f);
   const metadata = f === 'latest.yml' || f === 'builder-debug.yml';
   if ((m && m[1] !== ver) || metadata) {
     try { fs.rmSync(path.join(dir, f), { force: true }); removed++; } catch { }

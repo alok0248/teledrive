@@ -35,6 +35,6 @@ const edit = (file, fn) => {
 edit('renderer/index.html', (s) => s.replace(/(id="versaoApp">v)\d+\.\d+\.\d+(<)/, `$1${disp}$2`));
 edit('src/telegram.js', (s) => s.replace(/(appVersion:\s*')\d+\.\d+\.\d+(')/g, `$1${disp}$2`));
 edit('README.md', (s) => s.replace(/version-\d+\.\d+\.\d+%20beta/g, `version-${disp}%20beta`).replace(/Version \d+\.\d+\.\d+ beta/g, `Version ${disp} beta`));
-edit('build/wait-unlock.js', (s) => s.replace(/TeleDrive-\d+\.\d+\.\d+-(setup|portable)\.exe/g, `TeleDrive-${next}-$1.exe`));
+edit('build/wait-unlock.js', (s) => s.replace(/TeleDrive-(?:Public-)?\d+\.\d+\.\d+-(setup|portable)\.exe/g, `TeleDrive-Public-${next}-$1.exe`));
 
 console.log(`version -> ${next} (display v${disp})`);

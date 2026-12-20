@@ -24,8 +24,11 @@ function makePassword(pass) {
 }
 function verifyPassword(pass, saltHex, hashHex) {
   try {
-    const salt = Buffer.from(saltHex, 'hex');
-    const expected = Buffer.from(hashHex, 'hex');
+    const salt = Buffer.from(String(saltHex || ''), 'hex');
+    const expected = Buffer.from(String(hashHex || ''), 'hex');
+    // A truncated or malformed hash must never verify (an empty expected buffer would otherwise
+    // compare equal to an empty scrypt output).
+    if (salt.length !== 16 || expected.length !== 64) return false;
     const got = crypto.scryptSync(String(pass), salt, expected.length);
     return got.length === expected.length && crypto.timingSafeEqual(got, expected);
   } catch { return false; }
@@ -320,6 +323,10 @@ class FtpSession {
     if (!m) return this._reply(501, 'Bad PORT');
     const host = `${m[1]}.${m[2]}.${m[3]}.${m[4]}`;
     const port = (Number(m[5]) << 8) + Number(m[6]);
+    if (port < 1 || port > 65535) return this._reply(501, 'Bad PORT');
+    // Only allow a data connection back to the address the client connected from. Without this
+    // check a logged-in client could make the server open connections to any host (FTP bounce).
+    if (host !== this.ip) return this._reply(500, 'PORT address must match the client address');
     this.portTarget = { host, port };
     return this._reply(200, 'PORT command successful');
   }
@@ -489,6 +496,7 @@ class FtpSession {
     const loc = this._resolveLocal(p);
     if (loc) return this._storLocal(loc);
     if (this.rest) { this.rest = 0; this._denyData(); return this._reply(502, 'Resuming uploads is not supported'); }
+    if (this.server.stageDir && this.server.onStaged) return this._storStage(p);
     const data = await this._getData().catch(() => null);
     if (!data) return this._reply(425, 'Cannot open data connection');
     this._reply(150, 'Ok to send data');
@@ -513,6 +521,30 @@ class FtpSession {
       await new Promise((resolve, reject) => { pipeline(data, ws, (e) => (e ? reject(e) : resolve())); });
       this._reply(226, 'Transfer complete');
     } catch (e) {
+      this._transferFailed(e, true);
+    } finally {
+      try { data.destroy(); } catch { }
+    }
+  }
+
+  // TeleDrive upload: write to a temp file fast, answer right away, and let the app upload it to
+  // Telegram in the background. Keeps the phone from hanging while Telegram is slow.
+  async _storStage(p) {
+    this.rest = 0;
+    const data = await this._getData().catch(() => null);
+    if (!data) return this._reply(425, 'Cannot open data connection');
+    const dir = this.server.stageDir;
+    await fsp.mkdir(dir, { recursive: true }).catch(() => { });
+    const tmp = path.join(dir, crypto.randomBytes(8).toString('hex') + '.stage');
+    this._reply(150, 'Ok to send data');
+    try {
+      const ws = fs.createWriteStream(tmp);
+      await new Promise((resolve, reject) => { pipeline(data, ws, (e) => (e ? reject(e) : resolve())); });
+      const size = (await fsp.stat(tmp).catch(() => ({ size: 0 }))).size;
+      this._reply(226, 'Transfer complete');
+      try { this.server.onStaged(p, tmp, size); } catch (e) { this.server.log('Staged hook failed:', e.message); }
+    } catch (e) {
+      try { fs.rmSync(tmp, { force: true }); } catch { }
       this._transferFailed(e, true);
     } finally {
       try { data.destroy(); } catch { }
@@ -651,7 +683,7 @@ class FtpServer {
    * @param {string} o.token           WebDAV bearer token
    * @param {() => object[]} o.getUsers live list of {username, salt, hash, readOnly}
    */
-  constructor({ port, bindHost, index, davPort, token, getUsers, getShares, log, onActivity, onClosed }) {
+  constructor({ port, bindHost, index, davPort, token, getUsers, getShares, stageDir, onStaged, log, onActivity, onClosed }) {
     this.port = port;
     this.bindHost = bindHost || '0.0.0.0';
     this.index = index;
@@ -659,6 +691,8 @@ class FtpServer {
     this.token = token;
     this.getUsers = getUsers || (() => []);
     this.getShares = getShares || (() => []);
+    this.stageDir = stageDir || null;     // uploads land here first, then go to Telegram in the background
+    this.onStaged = onStaged || null;
     this.log = log || (() => { });
     this.onActivity = onActivity || (() => { });
     this.onClosed = onClosed || null;   // lets the engine start it again if it ever stops
@@ -799,4 +833,4 @@ class FtpServer {
   }
 }
 
-module.exports = { FtpServer, makePassword, verifyPassword, publicUser };
+module.exports = { FtpServer, FtpSession, makePassword, verifyPassword, publicUser };

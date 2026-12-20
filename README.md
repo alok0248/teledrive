@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="assets/icon.png" width="128" alt="Tele2Drive icon">
+  <img src="assets/icon.png" width="128" alt="TeleDrive icon">
 </p>
 
-<h1 align="center">Tele2Drive</h1>
+<h1 align="center">TeleDrive</h1>
 
 <p align="center">
   <b>Turn Telegram into an unlimited drive on Windows.</b><br>
@@ -10,13 +10,13 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-0.0.008%20beta-2AABEE?style=for-the-badge" alt="Version 0.0.008 beta">
+  <img src="https://img.shields.io/badge/version-0.0.010%20beta-2AABEE?style=for-the-badge" alt="Version 0.0.010 beta">
   <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-2B2B2B?style=for-the-badge&logo=windows" alt="Windows 10 and 11">
   <img src="https://img.shields.io/badge/UI-English-3DFF9A?style=for-the-badge" alt="English UI">
 </p>
 
 > [!IMPORTANT]
-> **This is an unofficial English fork.** Tele2Drive is a modified copy of
+> **This is an unofficial English fork.** TeleDrive is a modified copy of
 > [Xerife TeleDisco](https://github.com/XerifeTech-code/xerife-teledisco) by **Xerife Tech**,
 > translated to English and rebranded. All credit for the original program goes to Xerife Tech.
 > This fork is not affiliated with Xerife Tech or with Telegram.
@@ -30,21 +30,21 @@
 
 ## What it is
 
-Tele2Drive mounts Telegram as a **disk drive** on Windows. After signing in, a drive letter
+TeleDrive mounts Telegram as a **disk drive** on Windows. After signing in, a drive letter
 appears in File Explorer, just like a USB stick: you copy, open, rename and delete files normally.
-Behind the scenes each file becomes a message in a private channel named **Tele2Drive**, created
+Behind the scenes each file becomes a message in a private channel named **TeleDrive**, created
 automatically in your own account.
 
 Telegram does not limit how much you store in total, only the size of a single file (2 GB).
-Tele2Drive splits larger files into parts automatically, so from your side it is **unlimited
+TeleDrive splits larger files into parts automatically, so from your side it is **unlimited
 space with no file-size limit**.
 
 ## Download
 
 | File | What it is |
 |---|---|
-| [**Tele2Drive-Public-Setup.exe**](../../releases/latest/download/Tele2Drive-Public-Setup.exe) | Installs with a shortcut, starts with Windows and installs WinFsp |
-| [**Tele2Drive-Public-Portable.exe**](../../releases/latest/download/Tele2Drive-Public-Portable.exe) | Runs without installing; keeps data in the `Tele2Drive-dados` folder next to the .exe |
+| [**TeleDrive-Public-0.0.9-setup.exe**](../../releases/latest/download/TeleDrive-Public-0.0.9-setup.exe) | Installs with a shortcut, starts with Windows and installs WinFsp |
+| [**TeleDrive-Public-0.0.9-portable.exe**](../../releases/latest/download/TeleDrive-Public-0.0.9-portable.exe) | Runs without installing; keeps data in the `TeleDrive-dados` folder next to the .exe |
 
 Both builds ship **without a Telegram app key**: on first run you paste your own `api_id`/`api_hash`
 from [my.telegram.org](https://my.telegram.org) (*API development tools*) — see
@@ -65,7 +65,7 @@ your PC", click **More info › Run anyway** (the program has no paid code-signi
   cache size and folder, including on another disk.
 - **Optional encryption:** enable it in Options and every file is encrypted on your PC (AES-256)
   before it goes to Telegram. Only a scrambled file with a random name remains there — nobody can
-  open it, not even Telegram itself. It only opens through Tele2Drive, with your account and your
+  open it, not even Telegram itself. It only opens through TeleDrive, with your account and your
   password. Off by default.
 - **Sync schedule:** every 5 minutes up to once a day, or daily at a time you choose.
 - **Files of any size:** split into parts of up to 2 GB without you noticing.
@@ -80,7 +80,7 @@ your PC", click **More info › Run anyway** (the program has no paid code-signi
 - **Fast icons and thumbnails:** a load cache (size of your choice, from off up to 10 GB) plus
   background pre-loading of thumbnails for photos, videos, PDFs, documents and program icons.
 - **System tray:** closing the window does not unmount anything; the app keeps running quietly.
-- **Update notice:** once a day the app asks GitHub whether a newer release exists and shows a
+- **Update notice:** at most once an hour the app asks GitHub whether a newer release exists and shows a
   banner with a link to it. Nothing is downloaded or installed automatically.
 - **Log file** (`registro.log` inside the data folder) for troubleshooting.
 
@@ -93,7 +93,7 @@ Windows Explorer ──► T: (WinFsp + rclone; direct upload, no disk cache)
                  built-in server (src/webdav.js)
                    │ index: folders/files → messages   (src/index-store.js)
                    ▼
-                 Telegram — private channel "Tele2Drive"   (src/telegram.js, GramJS/MTProto)
+                 Telegram — private channel "TeleDrive"   (src/telegram.js, GramJS/MTProto)
 ```
 
 - Every file becomes a message (document) in the private channel; anything above 1.9 GB is split
@@ -113,7 +113,7 @@ Windows Explorer ──► T: (WinFsp + rclone; direct upload, no disk cache)
 
 ## Telegram app key (api_id / api_hash)
 
-Tele2Drive talks to the **official Telegram API** through [GramJS](https://github.com/gram-js/gramjs),
+TeleDrive talks to the **official Telegram API** through [GramJS](https://github.com/gram-js/gramjs),
 the same public API Telegram offers to developers who build their own clients. To use it, an
 application has to be registered at [my.telegram.org](https://my.telegram.org) (*API development
 tools*), which hands out two values:
@@ -144,7 +144,7 @@ node build/definir-chave.js <api_id> <api_hash>
 Never use the keys of official Telegram clients (Android, iPhone, Desktop): it is against the terms
 and can get accounts blocked.
 
-> Tele2Drive uses the official API but is not made by or affiliated with Telegram.
+> TeleDrive uses the official API but is not made by or affiliated with Telegram.
 
 ## FAQ
 
@@ -222,6 +222,7 @@ Build notes, the differences against upstream and the known limitations are in
 | `main.js`, `preload.js` | Electron main process, tray and the safe bridge to the UI |
 | `renderer/` | interface (HTML, CSS, JS) |
 | `src/engine.js` | ties everything together: login, index, server, mount, sync |
+| `src/upload.js` | the shared upload path: part split, captions, encryption, folder channel |
 | `src/telegram.js` | Telegram connection (GramJS), chunked upload/download, preview cache |
 | `src/webdav.js` | local WebDAV server the drive talks to |
 | `src/index-store.js` | index of folders and files |
@@ -246,7 +247,7 @@ drive's files itself, and a synchronous call freezes everything. Use `fs.promise
 - **The program never asks for your account password**, only the Telegram code or the two-step
   password if you have one.
 - **No telemetry**, no third-party server in the middle: your PC talks straight to Telegram.
-- **Beta:** Tele2Drive is still being tested. Do not use it as the only place for important files.
+- **Beta:** TeleDrive is still being tested. Do not use it as the only place for important files.
   Telegram was not designed as a backup service either: keep a copy of anything irreplaceable in
   more than one place.
 

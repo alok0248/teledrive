@@ -25,8 +25,8 @@ const EXE = path.join(process.env.SystemRoot || 'C:\\Windows', 'regedit.exe');
   let total = 0;
   for await (const b of tg.readRange(part, 0, 16 * MB - 1)) total += b.length;
   assert.strictEqual(total, 16 * MB);
-  assert.strictEqual(maxSimult, 4, 'leitura contínua (cópia) acelera para 4 em paralelo');
-  console.log('OK: ler o começo baixa 1-2 pedaços; cópia continua em 4 paralelos');
+  assert.strictEqual(maxSimult, 10, 'leitura contínua (cópia) acelera para 10 em paralelo');
+  console.log('OK: ler o começo baixa 1-2 pedaços; cópia continua em 10 paralelos');
 
   // ---------- região dos ícones de um .exe de verdade ----------
   const exe = fs.readFileSync(EXE);

@@ -1,6 +1,6 @@
 {
   "name": "teledrive",
-  "version": "0.0.8",
+  "version": "0.0.10",
   "description": "TeleDrive - use Telegram as an unlimited drive on Windows",
   "main": "main.js",
   "author": "TeleDrive",
@@ -13,7 +13,7 @@
   "private": true,
   "scripts": {
     "start": "electron .",
-    "test": "node test/test-envio-cifra.js && node test/test-sync.js && node test/test-pastas.js && node test/test-login-cache.js && node test/test-icones.js && node test/test-parent-folder.js && node test/test-atualizacao.js && node test/test-drive.js",
+    "test": "node test/test-envio-cifra.js && node test/test-sync.js && node test/test-pastas.js && node test/test-login-cache.js && node test/test-icones.js && node test/test-parent-folder.js && node test/test-atualizacao.js && node test/test-upload.js && node test/test-transfers.js && node test/test-ftp.js && node test/test-index-backup.js && node test/test-drive.js",
     "test:ui": "electron build/verify-login-flow.js && electron build/verify-update-banner.js",
     "dist": "npm run dist:personal && npm run dist:public",
     "clean": "node build/limpar.js",

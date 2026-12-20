@@ -50,7 +50,7 @@ class TelegramStorage {
       connectionRetries: 10,
       autoReconnect: true,
       deviceModel: 'TeleDrive',
-      appVersion: '0.0.008',
+      appVersion: '0.0.010',
       systemVersion: 'Windows',
     });
     this.client.setLogLevel('error');
@@ -394,8 +394,16 @@ class TelegramStorage {
 
   /** Para cada id, true se a mensagem ainda existe com arquivo. */
   async mensagensExistem(ref, ids) {
-    const msgs = await this.client.getMessages(this._peerDe(ref), { ids });
-    return ids.map((_, i) => !!(msgs[i] && msgs[i].media && !(msgs[i] instanceof Api.MessageEmpty)));
+    const unicos = [...new Set(ids)];
+    const peer = this._peerDe(ref);
+    const achados = new Set();
+    for (let i = 0; i < unicos.length; i += 100) {
+      const lote = unicos.slice(i, i + 100);
+      const msgs = await this.client.getMessages(peer, { ids: lote });
+      // Telegram may drop duplicates/reorder the response, so match by message id, not by position.
+      for (const m of msgs) if (m && m.id !== undefined && m.media && !(m instanceof Api.MessageEmpty)) achados.add(m.id);
+    }
+    return ids.map((id) => achados.has(id));
   }
 
   async canalExiste(ref) {
@@ -756,7 +764,7 @@ async function validarChave(apiId, apiHash) {
   if (!Number.isInteger(id) || id <= 0) throw new Error('api_id must be a number.');
   if (!/^[0-9a-f]{32}$/.test(hash)) throw new Error('api_hash must be 32 hexadecimal characters (0-9, a-f).');
   const c = new TelegramClient(new StringSession(''), id, hash, {
-    connectionRetries: 1, autoReconnect: false, deviceModel: 'TeleDrive', appVersion: '0.0.008', systemVersion: 'Windows',
+    connectionRetries: 1, autoReconnect: false, deviceModel: 'TeleDrive', appVersion: '0.0.010', systemVersion: 'Windows',
   });
   c.setLogLevel('error');
   try {

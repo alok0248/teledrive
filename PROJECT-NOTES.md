@@ -1,7 +1,7 @@
-# Tele2Drive — English rebuild notes
+# TeleDrive — English rebuild notes
 
 Personal fork of [XerifeTech-code/xerife-teledisco](https://github.com/XerifeTech-code/xerife-teledisco)
-v0.10.0: translated to English, renamed to **Tele2Drive**, new theme/layout/icon, no YouTube links,
+(upstream v0.10.0): translated to English, renamed to **TeleDrive**, new theme/layout/icon, no YouTube links,
 and a built-in form for using your own Telegram app key.
 
 Upstream is kept as the `upstream` remote (branch `upstream/main`) so updates can be rebased in.
@@ -31,18 +31,18 @@ Two variants are built from the same tree. Only one thing differs: whether the T
 | config | `package.json` → `build` | `build/public.config.js` |
 | output | `dist/` | `dist-public/` |
 | app key | embedded, works out of the box | **not** embedded, user pastes their own in Options |
-| productName | Tele2Drive | Tele2Drive Public |
-| appId | com.headhuntrr.tele2drive | com.headhuntrr.tele2drive.public |
-| artifacts | `Tele2Drive-0.10.0-setup.exe` / `-portable.exe` | `Tele2Drive-Public-0.10.0-setup.exe` / `-portable.exe` |
+| productName | TeleDrive | TeleDrive Public |
+| appId | com.teledrive.app | com.teledrive.app.public |
+| artifacts | `TeleDrive-0.0.9-setup.exe` / `-portable.exe` | `TeleDrive-Public-0.0.9-setup.exe` / `-portable.exe` |
 
 `npm run dist` builds both. Different productName/appId means both can be installed side by side
 (separate folders, shortcuts and uninstall entries).
 
 Artifacts:
-- `dist/Tele2Drive-0.10.0-setup.exe` — NSIS installer, also installs WinFsp
-- `dist/Tele2Drive-0.10.0-portable.exe`
-- `dist-public/Tele2Drive-Public-0.10.0-setup.exe`
-- `dist-public/Tele2Drive-Public-0.10.0-portable.exe`
+- `dist/TeleDrive-0.0.9-setup.exe` — NSIS installer, also installs WinFsp
+- `dist/TeleDrive-0.0.9-portable.exe`
+- `dist-public/TeleDrive-Public-0.0.9-setup.exe`
+- `dist-public/TeleDrive-Public-0.0.9-portable.exe`
 
 Helpers:
 - `npm run clean` — removes electron-builder/NSIS staging left in `%TEMP%` (`ns*.tmp`, `t-XXXXXX`);
@@ -70,9 +70,9 @@ Two ways to supply a key at runtime:
 ## What changed vs upstream
 
 - **English everywhere**: UI, log lines, error messages, installer `DetailPrint`, build metadata.
-- **Rename**: `productName`/`shortcutName` Tele2Drive, `appId` `com.headhuntrr.tele2drive`,
-  portable data folder `Tele2Drive-dados`, cache folder `Tele2Drive-cache`, drive label and WebDAV
-  root name `Tele2Drive`, `deviceModel` shown in Telegram → Tele2Drive.
+- **Rename**: `productName`/`shortcutName` TeleDrive, `appId` `com.teledrive.app`,
+  portable data folder `TeleDrive-dados`, cache folder `TeleDrive-cache`, drive label and WebDAV
+  root name `TeleDrive`, `deviceModel` shown in Telegram → TeleDrive.
 - **Theme + layout**: Telegram-blue palette (`#2aabee` family) and a top navigation bar instead of
   the left sidebar. Footer carries the credit.
 - **Icon**: generated from `build/gerar-icone-tele2drive.py` (drive body + upload badge, 16–256 px ICO).
@@ -87,7 +87,7 @@ Two ways to supply a key at runtime:
 
 ## Intentionally NOT changed
 
-- `CHANNEL_TITLE` is now `Tele2Drive` (the channel is created with this name at first login), but
+- `CHANNEL_TITLE` is now `TeleDrive` (the channel is created with this name at first login), but
   `CHANNEL_MARK = '#teledisco-v1'` stays: it is the marker used to find the channel again. Changing
   it makes the app create a second channel and ignore the existing one.
 - `app: 'xerife-teledisco'` inside the index JSON stays as-is: nothing reads it, and keeping it
@@ -108,7 +108,7 @@ exists; nothing is ever pushed by the app or by the build. `electron-builder` al
 Sensitive files (`chave-api.dat`, `.apikey.txt`, `src/api_pass.txt`, `dados/`, `config.json`,
 `registro.log`, `dist/`, `dist-public/`) stay gitignored and must never be committed.
 
-Docs are English-only now: `README.md` is the Tele2Drive README, `LICENSE` is the English version
+Docs are English-only now: `README.md` is the TeleDrive README, `LICENSE` is the English version
 of the terms, `LICENCA.txt` is the original Portuguese text (authoritative). The Portuguese
 `LEIA-ME.md` and the upstream screenshots in `docs/imagens/` were removed — they showed the old
 Portuguese sidebar UI.
@@ -116,7 +116,7 @@ Portuguese sidebar UI.
 ## Update notice
 
 `src/atualizacao.js` asks `api.github.com/repos/alok0248/teledrive/releases/latest` whether a
-newer release exists and the renderer shows a banner with a link to it. At most once a day
+newer release exists and the renderer shows a banner with a link to it. At most once an hour
 (`config.atualizacao.checadoEm`); a failed attempt still counts as an attempt, so an offline or
 rate-limited machine does not hammer the API. "Skip this version" stores `config.atualizacaoIgnorada`
 and the banner stays away until something newer appears.

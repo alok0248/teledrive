@@ -21,13 +21,15 @@ const baseOf = (p) => { const n = norm(p); return n.slice(n.lastIndexOf('/') + 1
 const tagParte = (pt) => (pt.chat ? (pt.chat.type === 'self' ? 'self' : (pt.chat.type === 'channel' ? 'c' : pt.chat.type === 'chat' ? 'g' : 'u') + pt.chat.id) + ':' + pt.msgId : 'tdc:' + pt.msgId);
 
 class IndexStore {
-  constructor(file) {
+  constructor(file, { log } = {}) {
     this.file = file;
+    this.log = log || null;
     this.nodes = new Map();   // key -> node
     this.children = new Map(); // key da pasta -> Set(key filho)
     this.rev = 0;
     this.onChange = null;
     this._saveTimer = null;
+    this.restoredFrom = null; // set by load() when the main file was damaged
     this._reset();
   }
 
@@ -39,12 +41,33 @@ class IndexStore {
     this.children.set('/', new Set());
   }
 
+  /** Backup copies kept beside the index, newest first: .bak, then .bak1. */
+  _backups() { return [this.file, this.file + '.bak', this.file + '.bak1']; }
+
+  /** Reads the main index, or the newest readable backup when the main file is damaged. */
   load() {
-    try {
-      const data = JSON.parse(fs.readFileSync(this.file, 'utf8'));
+    this.restoredFrom = null;
+    let mainDamaged = false;
+    for (const f of this._backups()) {
+      let data;
+      try { data = JSON.parse(fs.readFileSync(f, 'utf8')); }
+      catch (e) {
+        if (f === this.file && e.code !== 'ENOENT') mainDamaged = true;
+        continue;
+      }
+      if (!data || typeof data !== 'object' || !Array.isArray(data.nodes)) {
+        if (f === this.file) mainDamaged = true;
+        continue;
+      }
       this.fromJSON(data);
+      if (f !== this.file) {
+        this.restoredFrom = f;
+        if (this.log) this.log(`Index file was damaged; restored it from ${path.basename(f)} (${this.stats().files} files).`);
+      }
       return true;
-    } catch { return false; }
+    }
+    if (mainDamaged && this.log) this.log('Index file is damaged and no backup copy could be read. Starting with an empty index.');
+    return false;
   }
 
   fromJSON(data) {
@@ -104,6 +127,14 @@ class IndexStore {
     fs.mkdirSync(path.dirname(this.file), { recursive: true });
     const tmp = this.file + '.tmp';
     fs.writeFileSync(tmp, JSON.stringify(this.toJSON()));
+    // Keep the previous good file as .bak and the one before it as .bak1, so a corrupt write can
+    // always fall back to the last two readable copies (see load()).
+    try {
+      if (fs.existsSync(this.file)) {
+        if (fs.existsSync(this.file + '.bak')) fs.renameSync(this.file + '.bak', this.file + '.bak1');
+        fs.renameSync(this.file, this.file + '.bak');
+      }
+    } catch { /* a locked backup must not block saving the new index */ }
     fs.renameSync(tmp, this.file);
   }
 

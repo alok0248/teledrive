@@ -3,6 +3,7 @@
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
+const http = require('http');
 const { IndexStore, norm } = require('./index-store');
 const { TelegramStorage } = require('./telegram');
 const { DriveServer } = require('./webdav');
@@ -15,7 +16,12 @@ const { Miniaturas } = require('./miniaturas');
 const cifra = require('./cifra');
 const { TransferManager } = require('./transfers');
 const { FtpServer, makePassword, publicUser } = require('./ftp');
+const { enviarArquivo, PART_SIZE } = require('./upload');
 const os = require('os');
+
+const MIN_FTP_PASSWORD = 8; // new and changed FTP passwords; existing users can still log in
+const STAGE_MAX_ATTEMPTS = 5; // failed background uploads stop retrying after this
+const STAGE_BACKOFF_MS = 20000;
 
 function normalizaTelefone(p) {
   let s = String(p || '').trim();
@@ -25,7 +31,12 @@ function normalizaTelefone(p) {
   return '+' + d;
 }
 
-const comTempo = (p, ms) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('timed out')), ms))]);
+const comTempo = (p, ms) => {
+  let timer;
+  const timeout = new Promise((_, rej) => { timer = setTimeout(() => rej(new Error('timed out')), ms); });
+  return Promise.race([Promise.resolve(p).finally(() => clearTimeout(timer)), timeout]);
+};
+const encodePath = (p) => String(p).split('/').map(encodeURIComponent).join('/');
 
 class Engine {
   /**
@@ -48,7 +59,7 @@ class Engine {
     };
     this.onState = onState || (() => {});
     this.tg = null;
-    this.index = new IndexStore(path.join(dataDir, 'indice.json'));
+    this.index = new IndexStore(path.join(dataDir, 'indice.json'), { log: (...a) => this.log(...a) });
     this.server = null;
     this.mounter = new Mounter({ rclonePath, cacheDir: path.join(this._pastaCache(), 'cache'), log: this.log });
     this.mounter.onUnexpectedExit = () => { this.miniaturas.parar(); this.log('The drive was unmounted unexpectedly.'); this._emit(); };
@@ -70,6 +81,8 @@ class Engine {
     }
     this.ftp = null;         // FtpServer instance when running
     this._ftpError = null;
+    this._stageQueue = [];   // files waiting to be uploaded to Telegram (already on disk)
+    this._stageWorking = false;
   }
 
   /** Onde ficam os caches (padrão: pasta de dados; a pessoa pode escolher outro disco em Opções). */
@@ -156,6 +169,8 @@ class Engine {
       davPort: this.server ? this.server.port : 0, token: this.token || '',
       getUsers: () => this.config.ftpUsers || [],
       getShares: () => (this.config.ftpShares || []).filter((L) => !this.mounter.letter || String(L).toUpperCase() !== this.mounter.letter.toUpperCase()),
+      stageDir: this._stageDir(),
+      onStaged: (dest, tmp, size) => this._enqueueStagedUpload(dest, tmp, size),
       log: this.log, onActivity: () => this._emit(),
       onClosed: () => { if (this.ftp === srv) { this.ftp = null; this._emit(); } },
     });
@@ -201,7 +216,7 @@ class Engine {
     const name = String(username || '').trim();
     const pw = String(password || '');
     if (!/^[A-Za-z0-9._-]{1,32}$/.test(name)) throw new Error('Username must be 1-32 characters: letters, numbers, dot, dash or underscore.');
-    if (pw.length < 4) throw new Error('The password must be at least 4 characters.');
+    if (pw.length < MIN_FTP_PASSWORD) throw new Error(`The password must be at least ${MIN_FTP_PASSWORD} characters.`);
     const list = this.config.ftpUsers || [];
     if (list.some((u) => String(u.username).toLowerCase() === name.toLowerCase())) throw new Error('That username already exists.');
     const { salt, hash } = makePassword(pw);
@@ -237,7 +252,7 @@ class Engine {
       u.username = name;
     }
     if (password !== undefined && String(password) !== '') {
-      if (String(password).length < 4) throw new Error('The password must be at least 4 characters.');
+      if (String(password).length < MIN_FTP_PASSWORD) throw new Error(`The password must be at least ${MIN_FTP_PASSWORD} characters.`);
       const { salt, hash } = makePassword(password);
       u.salt = salt; u.hash = hash;
     }
@@ -248,6 +263,182 @@ class Engine {
   }
 
   ftpKick(id) { return this.ftp ? this.ftp.kick(id) : false; }
+
+  // ----- staged uploads: the client writes to disk first, Telegram upload happens in the background -----
+  _stageDir() { return path.join(this._pastaCache(), 'stage'); }
+
+  _enqueueStagedUpload(dest, tmp, size) {
+    if (this.server) this.server.marcarStaged(dest, tmp, size);
+    if (!this._stageQueue) this._stageQueue = [];
+    const d = norm(dest);
+    this._stageQueue = this._stageQueue.filter((j) => j.dest !== d);
+    this._stageQueue.push({ dest: d, temp: tmp, size, attempts: 0, failed: false, error: null });
+    this._gravaStageJournal();
+    this.log(`Queued upload: ${dest} (${(size / 1048576).toFixed(1)} MB) - copy done, uploading in the background.`);
+    this._emit();
+    this._rodarStage();
+  }
+
+  _gravaStageJournal() {
+    try {
+      const dir = this._stageDir();
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, 'uploads.json'), JSON.stringify((this._stageQueue || []).map((j) => ({
+        dest: j.dest, temp: j.temp, size: j.size, attempts: j.attempts || 0, failed: !!j.failed, error: j.error || null,
+      }))));
+    } catch { }
+  }
+
+  /** Scan the rclone cache for uploads that were interrupted ("Dirty": true) and resume them. */
+  _retomarCacheSujo() {
+    try {
+      const dirs = new Set([path.join(this.mounter.cacheDir), path.join(this.dataDir, 'cache')]);
+      const vistos = new Set(); // remote path -> true, to dedupe across mount sessions
+      for (const base of dirs) {
+        const vfsMeta = path.join(base, 'vfsMeta');
+        if (!fs.existsSync(vfsMeta)) continue;
+        const walk = (d) => {
+          let entries; try { entries = fs.readdirSync(d, { withFileTypes: true }); } catch { return; }
+          for (const e of entries) {
+            const p = path.join(d, e.name);
+            if (e.isDirectory()) { walk(p); continue; }
+            if (!e.isFile()) continue;
+            let meta; try { meta = JSON.parse(fs.readFileSync(p, 'utf8')); } catch { continue; }
+            if (!meta || meta.Dirty !== true) continue;
+            const size = Number(meta.Size) || 0;
+            if (!size) continue;
+            // remote path = everything after the "：webdav{...}/" prefix
+            const rel = path.relative(vfsMeta, p).replace(/\\/g, '/');
+            const m = rel.match(/^：webdav\{[^}]+\}\/(.+)$/);
+            if (!m) continue;
+            const remote = '/' + m[1];
+            if (vistos.has(remote)) continue;
+            const dataFile = path.join(base, 'vfs', rel);
+            if (!fs.existsSync(dataFile)) continue;
+            vistos.add(remote);
+            // mark clean now so rclone does not also upload (avoid duplicates)
+            try { meta.Dirty = false; fs.writeFileSync(p, JSON.stringify(meta)); } catch { }
+            this._enqueueStagedUpload(remote, dataFile, size);
+          }
+        };
+        walk(vfsMeta);
+      }
+      if (vistos.size) this.log(`Resuming ${vistos.size} interrupted upload(s) from the cache.`);
+    } catch (e) { this.log('Could not resume cached uploads:', e.message); }
+  }
+
+  _retomarStaged() {
+    try {
+      const f = path.join(this._stageDir(), 'uploads.json');
+      if (!fs.existsSync(f)) { this._rodarStage(); return; }
+      const list = JSON.parse(fs.readFileSync(f, 'utf8'));
+      if (!Array.isArray(list)) return;
+      if (!this._stageQueue) this._stageQueue = [];
+      for (const j of list) {
+        if (!j || !j.temp || !fs.existsSync(j.temp)) continue;
+        let size = j.size || 0;
+        if (!size) { try { size = fs.statSync(j.temp).size; } catch { } }
+        const dest = norm(j.dest);
+        if (this.server) this.server.marcarStaged(dest, j.temp, size);
+        if (!this._stageQueue.some((x) => x.dest === dest)) {
+          this._stageQueue.push({ dest, temp: j.temp, size, attempts: j.attempts || 0, failed: !!j.failed, error: j.error || null });
+        }
+      }
+      this._gravaStageJournal();
+      this._rodarStage();
+    } catch (e) { this.log('Could not resume staged uploads:', e.message); }
+  }
+
+  /** Retry (reset a failed job) or remove a queued background upload from the Transfers card. */
+  stageAction(dest, what) {
+    const p = norm(dest);
+    const job = (this._stageQueue || []).find((j) => j.dest === p);
+    if (!job) return false;
+    if (what === 'retry') {
+      if (!job.failed) return false;
+      job.failed = false; job.attempts = 0; job.error = null;
+      this._gravaStageJournal();
+      this.log(`Retrying background upload: ${p}`);
+      this._emit();
+      this._rodarStage();
+      return true;
+    }
+    if (what === 'remove') {
+      if (job._busy) return false; // wait until the attempt in progress ends
+      this._stageQueue = (this._stageQueue || []).filter((j) => j !== job);
+      if (this.server) { try { this.server.limparStaged(p); } catch { } }
+      try { if (fs.existsSync(job.temp)) fs.rmSync(job.temp, { force: true }); } catch { }
+      try { const node = this.index.get(p); if (node && node.staged) { this.index.remove(p); this.index.saveNow(); this.index.changed(); } } catch { }
+      this._gravaStageJournal();
+      this.log(`Removed queued upload: ${p}`);
+      this._emit();
+      return true;
+    }
+    return false;
+  }
+
+  async _rodarStage() {
+    if (this._stageWorking) return;
+    this._stageWorking = true;
+    try {
+      while (this._stageQueue && this._stageQueue.length) {
+        if (!this.tg || !this.tg.peer || !this.server) break; // wait for Telegram and the local server
+        const job = this._stageQueue.find((j) => !j.failed);
+        if (!job) break; // everything left has failed: the user can Retry or Remove it
+        if (!fs.existsSync(job.temp)) {
+          this._stageQueue = this._stageQueue.filter((j) => j !== job);
+          this._gravaStageJournal();
+          continue;
+        }
+        if (!job.size) { // empty files cannot be stored in Telegram
+          try { this.server.limparStaged(job.dest); } catch { }
+          this._stageQueue = this._stageQueue.filter((j) => j !== job);
+          this._gravaStageJournal();
+          continue;
+        }
+        job._busy = true;
+        try {
+          await this._putStaged(job);
+          this._stageQueue = this._stageQueue.filter((j) => j !== job);
+          this._gravaStageJournal();
+          this.log(`Background upload done: ${job.dest}`);
+          this._emit();
+        } catch (e) {
+          job.attempts = (job.attempts || 0) + 1;
+          job.error = e.message || String(e);
+          if (job.attempts >= STAGE_MAX_ATTEMPTS) {
+            job.failed = true;
+            this.log(`Background upload failed after ${job.attempts} attempts: ${job.dest} (${job.error}). Open the Transfers card to retry or remove it.`);
+            this._gravaStageJournal();
+            this._emit();
+            continue; // do not block the files behind it
+          }
+          const wait = Math.min(STAGE_BACKOFF_MS * job.attempts, 10 * 60 * 1000);
+          this.log(`Background upload will retry in ${Math.round(wait / 1000)}s (attempt ${job.attempts}/${STAGE_MAX_ATTEMPTS}): ${job.dest} (${job.error})`);
+          this._gravaStageJournal();
+          this._emit();
+          await new Promise((r) => setTimeout(r, wait));
+        } finally { delete job._busy; }
+      }
+    } finally { this._stageWorking = false; }
+  }
+
+  _putStaged(job) {
+    return new Promise((resolve, reject) => {
+      const req = http.request({
+        host: '127.0.0.1', port: this.server.port, method: 'PUT', path: encodePath(job.dest),
+        headers: { Authorization: `Bearer ${this.token}`, 'Content-Type': 'application/octet-stream', 'Content-Length': job.size },
+      }, (res) => {
+        res.resume();
+        if (res.statusCode < 300) { try { this.server.limparStaged(job.dest); } catch { } resolve(); }
+        else reject(new Error('HTTP ' + res.statusCode));
+      });
+      req.on('error', reject);
+      const rs = fs.createReadStream(job.temp, { highWaterMark: 512 * 1024 });
+      rs.on('error', reject);
+      rs.pipe(req);
+    });
+  }
 
   _emit() { clearTimeout(this._emitT); this._emitT = setTimeout(() => this.onState(this.state()), 100); }
 
@@ -280,6 +471,7 @@ class Engine {
       previas: this.tg && this.tg.previas ? this.tg.previas.info() : null,
       miniaturas: { ...this.miniaturas.info(), ligado: this.config.miniaturas !== false },
       transfers: this.transfers.list(),
+      stagedUploads: (this._stageQueue || []).map((j) => ({ dest: j.dest, size: j.size || 0, attempts: j.attempts || 0, failed: !!j.failed, error: j.error || null, busy: !!j._busy })),
       transfersConcurrency: this.transfers.concurrency,
       transfersPaused: this.server ? this.server.isPaused() : false,
       playbackPriority: this.config.playbackPriority !== false,
@@ -578,52 +770,26 @@ class Engine {
 
   // ---------- Vários computadores: o índice no canal é mesclado com o local ----------
   /**
-   * Snapshot a local file into the drive as a NEW file. Streams it straight to Telegram in the
-   * main channel (512 KB up-parts, files over 1.9 GB split into parts) and records it in the
-   * index, so it shows up on the mounted drive. Nothing on the drive is edited in place.
+   * Snapshot a local file into the drive as a NEW file. Streams it straight to Telegram with the
+   * shared uploader (512 KB up-parts, 1.9 GB part split, encryption, folder channel) and records
+   * it in the index, so it shows up on the mounted drive. Nothing on the drive is edited in place.
    */
   async backupFile(localPath, remotePath, onProgress) {
     if (!this.tg || !this.tg.peer) throw new Error('Sign in to Telegram first.');
-    const st = fs.statSync(localPath);
-    if (!st.isFile()) throw new Error('Not a file: ' + localPath);
+    const st = await fs.promises.stat(localPath).catch(() => null);
+    if (!st || !st.isFile()) throw new Error('Not a file: ' + localPath);
     if (!st.size) throw new Error('Refusing to back up an empty file.');
     const p = norm(remotePath);
     if (p === '/') throw new Error('The backup path must be a file below the root.');
-
-    const size = st.size;
-    const PART_SIZE = 1900 * 1024 * 1024;   // Telegram's per-message ceiling is 2 GB
-    const nPartes = Math.max(1, Math.ceil(size / PART_SIZE));
-    const base = path.posix.basename(p);
-    const parts = [];
-    const fd = fs.openSync(localPath, 'r');
-    try {
-      const CHUNK = 512 * 1024;
-      const buf = Buffer.allocUnsafe(CHUNK);
-      for (let i = 0; i < nPartes; i++) {
-        const start = i * PART_SIZE;
-        const tam = Math.min(PART_SIZE, size - start);
-        const multi = nPartes > 1;
-        const nome = multi ? `${base}.parte${String(i + 1).padStart(3, '0')}` : base;
-        const envio = this.tg.novoEnvio({ nome, tamanho: tam, onProgress });
-        let lido = 0;
-        while (lido < tam) {
-          const n = fs.readSync(fd, buf, 0, Math.min(CHUNK, tam - lido), start + lido);
-          if (!n) break;
-          await envio.escrever(buf.subarray(0, n));
-          lido += n;
-        }
-        const r = await envio.concluir(`📁 ${p}${multi ? ` (part ${i + 1}/${nPartes})` : ''}`);
-        parts.push({ msgId: r.msgId, size: r.size });
-      }
-    } finally {
-      fs.closeSync(fd);
-    }
-    this.index.mkdirp(path.posix.dirname(p), true);
-    this.index.putFile(p, { size, parts, mtime: Date.now() });
-    this.index.saveNow();
-    this.index.changed();
-    this.log(`Backed up ${p} (${(size / 1048576).toFixed(1)} MB) to Telegram.`);
-    return { path: p, size, parts: parts.length, msgIds: parts.map((x) => x.msgId) };
+    const chave = (this.config.cifrar && this.tg.chave) || null;
+    let ref = null;
+    try { ref = await this.pastas.canalPara(p); } catch { ref = null; }
+    const r = await enviarArquivo({
+      storage: this.tg, index: this.index, remotePath: p, localPath,
+      ref, chave, partSize: PART_SIZE, onProgress,
+    });
+    this.log(`Backed up ${p} (${(r.size / 1048576).toFixed(1)} MB${chave ? ', encrypted' : ''}) to Telegram.`);
+    return { path: p, size: r.size, parts: r.parts.length, msgIds: r.parts.map((x) => x.msgId) };
   }
 
   /** Files under a drive folder, newest first (for the Backup page). */
@@ -636,25 +802,36 @@ class Engine {
     return { folder: dir, items };
   }
 
-  /** Download a file from the drive back to a local path (restoring a backup). */
+  /** Download a file from the drive back to a local path (restoring a backup). Async file I/O. */
   async downloadFile(remotePath, localPath, onProgress) {
     if (!this.tg || !this.tg.peer) throw new Error('Sign in to Telegram first.');
     const p = norm(remotePath);
     const node = this.index.get(p);
     if (!node || node.type !== 'file') throw new Error('Not a file in the drive: ' + p);
-    fs.mkdirSync(path.dirname(localPath), { recursive: true });
-    const fd = fs.openSync(localPath, 'w');
+    await fs.promises.mkdir(path.dirname(localPath), { recursive: true });
+    const tmp = localPath + '.tmp';
+    let fh = null;
     let written = 0;
     try {
+      fh = await fs.promises.open(tmp, 'w');
       for (const part of node.parts || []) {
         for await (const buf of this.tg.readRange(part, 0, part.size - 1)) {
-          fs.writeSync(fd, buf);
+          let off = 0;
+          while (off < buf.length) {
+            const { bytesWritten } = await fh.write(buf, off, buf.length - off);
+            if (!bytesWritten) throw new Error('Could not write to the destination file');
+            off += bytesWritten;
+          }
           written += buf.length;
           if (onProgress) onProgress(written);
         }
       }
-    } finally {
-      fs.closeSync(fd);
+      await fh.close(); fh = null;
+      await fs.promises.rename(tmp, localPath);
+    } catch (e) {
+      if (fh) { try { await fh.close(); } catch { /* ignore */ } }
+      await fs.promises.rm(tmp, { force: true }).catch(() => {});
+      throw e;
     }
     return { path: p, size: written, local: localPath };
   }
@@ -796,7 +973,7 @@ class Engine {
         await this.cicloPastas(true).catch((e) => this.log('Folders:', e.errorMessage || e.message));
         const chats = Object.values(this.index.meta.sync?.chats || {}).filter((c) => c.on);
         if (!chats.length) { this.index.meta.sync = this.index.meta.sync || {}; this.index.meta.sync.ultimo = Date.now(); this.index.changed(); return 0; }
-        this.log(`Sincronizando ${chats.length} conversa(s)...`);
+        this.log(`Syncing ${chats.length} chat(s)...`);
         this._emit();
         const n = await importarConversas(this.tg, this.index, chats, {
           log: this.log,
@@ -846,6 +1023,7 @@ class Engine {
       }
       await this.pastas.processarPendentes();
       await this.pastas.detectar();
+      this.pastas.repararPartes();
       await this.pastas.importar();
       const deviaReconciliar = completo || !this._ultimaReconciliacao || (Date.now() - this._ultimaReconciliacao >= 5 * 60 * 1000);
       if (deviaReconciliar) {
@@ -891,6 +1069,8 @@ class Engine {
     this.log('Local server ready on port', this.server.port);
     if (this.ftp) this.ftp.setDav(this.server.port, this.token);
     else if (this.config.ftpEnabled) this.startFtp().catch(() => {});
+    this._retomarStaged();
+    this._retomarCacheSujo();
   }
 
   async mount(letter) {
@@ -907,6 +1087,7 @@ class Engine {
     this.status = 'montado';
     if (r.mode === 'rclone' && this.config.miniaturas !== false) this.miniaturas.iniciar();
     this._limpiarDisco(r.mode === 'rclone' && (this.config.modoEnvio === 'cache' || this.config.modoEnvio === 'resume'));
+    this._retomarCacheSujo();
     this.log(`Drive ${r.letter}: mounted (${r.mode === 'rclone' ? 'full mode' : 'native mode'}).`);
     this._emit();
     return this.state();

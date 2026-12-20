@@ -9,8 +9,8 @@ const path = require('path');
 
 const raiz = path.join(__dirname, '..');
 const alvos = [
-  'dist-public/TeleDrive-0.0.8-setup.exe',
-  'dist-public/TeleDrive-0.0.8-portable.exe',
+  'dist-public/TeleDrive-Public-0.0.10-setup.exe',
+  'dist-public/TeleDrive-Public-0.0.10-portable.exe',
 ].map((p) => path.join(raiz, p));
 
 const limiteMin = Number(process.argv[2]) || 20;
