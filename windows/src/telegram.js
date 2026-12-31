@@ -14,6 +14,8 @@ const crypto = require('crypto');
 
 const CHANNEL_TITLE = 'TeleDrive';
 const CHANNEL_MARK = '#teledisco-v1';
+const RECYCLE_TITLE = 'TeleDrive Recycle Bin';
+const RECYCLE_MARK = '#teledisco-lixeira';
 const INDEX_FILE_NAME = 'teledisco-indice.json';
 const CHUNK = 1024 * 1024; // 1 MiB por requisição (máximo do upload.GetFile)
 const PARALLEL = 10;     // paralel chunks per stream (max download speed / smooth video buffering)
@@ -50,7 +52,7 @@ class TelegramStorage {
       connectionRetries: 10,
       autoReconnect: true,
       deviceModel: 'TeleDrive',
-      appVersion: '1.0.002',
+      appVersion: '1.0.003',
       systemVersion: 'Windows',
     });
     this.client.setLogLevel('error');
@@ -236,6 +238,34 @@ class TelegramStorage {
     return { id: ch.id.toString(), hash: ch.accessHash.toString(), title: ch.title, created: true };
   }
 
+  /** Finds or creates the private channel that keeps deleted files (the Telegram recycle bin). */
+  async ensureRecycleChannel(saved) {
+    if (saved && saved.id && saved.hash) {
+      try {
+        await this.client.invoke(new Api.channels.GetChannels({ id: [new Api.InputChannel({ channelId: bigInt(saved.id), accessHash: bigInt(saved.hash) })] }));
+        return { id: String(saved.id), hash: String(saved.hash), title: RECYCLE_TITLE, created: false };
+      } catch (e) { this.log('Recycle bin channel invalid, searching...', e.errorMessage || e.message); }
+    }
+    for await (const { d } of this._todosDialogos()) {
+      const ent = d.entity;
+      if (ent instanceof Api.Channel && ent.creator && ent.title === RECYCLE_TITLE) {
+        try {
+          const full = await this.client.invoke(new Api.channels.GetFullChannel({ channel: ent }));
+          if ((full.fullChat.about || '').includes(RECYCLE_MARK)) {
+            return { id: ent.id.toString(), hash: ent.accessHash.toString(), title: ent.title, created: false };
+          }
+        } catch {}
+      }
+    }
+    const res = await this.client.invoke(new Api.channels.CreateChannel({
+      title: RECYCLE_TITLE,
+      about: `TeleDrive recycle bin. Deleted files stay here until they expire; do not delete this channel. ${RECYCLE_MARK}`,
+      broadcast: true,
+    }));
+    const ch = res.chats.find((c) => c instanceof Api.Channel);
+    return { id: ch.id.toString(), hash: ch.accessHash.toString(), title: ch.title, created: true };
+  }
+
   // ---------- Envio ----------
   /** Envia um arquivo local como documento. Retorna {msgId, size}. */
   async uploadFile(localPath, displayName, caption, onProgress, ref) {
@@ -359,14 +389,16 @@ class TelegramStorage {
     return aplicarCTR(this.chave, part.cx, offset, buf);
   }
 
+  /** Deletes messages in the drive channels, folder channels, Saved Messages or any chat where the account can delete. */
   async deleteMessages(ids, ref) {
     const list = [...new Set(ids)].filter((x) => Number.isInteger(x));
-    if (ref && ref.type !== 'channel') return; // só apaga nos canais do TeleDisco
-    const canal = ref ? new Api.InputChannel({ channelId: bigInt(ref.id), accessHash: bigInt(ref.hash || 0) }) : this.peer;
-    const pre = ref ? `channel${ref.id}` : 'tdc';
+    if (!list.length) return;
+    let peer;
+    try { peer = ref ? this._peerDe(ref) : this.peer; } catch { return; }
+    const pre = ref ? `${ref.type}${ref.id || ''}` : 'tdc';
     for (let i = 0; i < list.length; i += 100) {
       const slice = list.slice(i, i + 100);
-      await this.client.invoke(new Api.channels.DeleteMessages({ channel: canal, id: slice }));
+      await this.client.deleteMessages(peer, slice, { revoke: true });
       slice.forEach((id) => this._msgCache.delete(pre + ':' + id));
     }
   }
@@ -418,14 +450,38 @@ class TelegramStorage {
     }
   }
 
+  /**
+   * Every dialog of the account, including the archived ones. The standard iterDialogs call only
+   * walks the main chat list, so channels and groups kept in the Archive folder (common for
+   * backups made by other tools) were invisible to folder detection and to chat sync.
+   */
+  async *_todosDialogos() {
+    const vistos = new Set();
+    for (const [pasta, arquivado] of [[undefined, false], [1, true]]) {
+      try {
+        for await (const d of this.client.iterDialogs({ limit: 2000, folder: pasta })) {
+          const e = d.entity;
+          if (!e || e.id === undefined || e.id === null) continue;
+          const k = (e.className || '') + ':' + e.id;
+          if (vistos.has(k)) continue;
+          vistos.add(k);
+          yield { d, arquivado };
+        }
+      } catch (e) {
+        this.log(`Could not list some Telegram chats (${arquivado ? 'archived' : 'main'}):`, e.errorMessage || e.message);
+      }
+    }
+  }
+
   /** Canais privados (não grupos) criados por você, menos o canal principal do TeleDisco. */
   async meusCanais() {
     const principal = this.peer && this.peer.channelId ? this.peer.channelId.toString() : null;
     const lista = [];
-    for await (const d of this.client.iterDialogs({ limit: 2000 })) {
+    for await (const { d } of this._todosDialogos()) {
       const e = d.entity;
       if (!(e instanceof Api.Channel) || !e.broadcast || !e.creator || e.username || e.left) continue;
       if (e.id.toString() === principal) continue;
+      if (e.title === RECYCLE_TITLE) continue; // recycle bin channel is not a drive folder
       lista.push({ id: e.id.toString(), hash: e.accessHash.toString(), title: e.title || 'Channel' });
     }
     return lista;
@@ -644,18 +700,19 @@ class TelegramStorage {
   }
 
   // ---------- Sincronização: conversas e mídia ----------
-  /** Mensagens Salvas + canais e grupos da conta (menos o canal do próprio TeleDisco). */
+  /** Mensagens Salvas + canais e grupos da conta (inclusive os arquivados), menos o canal do próprio TeleDisco. */
   async listarConversas() {
     const meuCanal = this.peer && this.peer.channelId ? this.peer.channelId.toString() : null;
     const lista = [{ key: 'self', title: 'Saved Messages', kind: 'salvas', ref: { type: 'self' }, criador: true }];
-    for await (const d of this.client.iterDialogs({ limit: 2000 })) {
+    for await (const { d, arquivado } of this._todosDialogos()) {
       const e = d.entity;
       if (e instanceof Api.Channel) {
         if (e.left || e.id.toString() === meuCanal) continue;
-        lista.push({ key: 'c' + e.id, title: e.title || 'Untitled', kind: e.megagroup ? 'grupo' : 'canal', ref: { type: 'channel', id: e.id.toString(), hash: e.accessHash.toString() }, criador: !!e.creator, admin: !!e.adminRights, privado: !e.username });
+        if (e.title === RECYCLE_TITLE) continue;
+        lista.push({ key: 'c' + e.id, title: e.title || 'Untitled', kind: e.megagroup ? 'grupo' : 'canal', ref: { type: 'channel', id: e.id.toString(), hash: e.accessHash.toString() }, criador: !!e.creator, admin: !!e.adminRights, privado: !e.username, arquivado });
       } else if (e instanceof Api.Chat) {
         if (e.deactivated || e.left || e.migratedTo) continue;
-        lista.push({ key: 'g' + e.id, title: e.title || 'Untitled', kind: 'grupo', ref: { type: 'chat', id: e.id.toString() }, criador: !!e.creator, admin: !!e.adminRights, privado: true });
+        lista.push({ key: 'g' + e.id, title: e.title || 'Untitled', kind: 'grupo', ref: { type: 'chat', id: e.id.toString() }, criador: !!e.creator, admin: !!e.adminRights, privado: true, arquivado });
       }
     }
     return lista;
@@ -764,7 +821,7 @@ async function validarChave(apiId, apiHash) {
   if (!Number.isInteger(id) || id <= 0) throw new Error('api_id must be a number.');
   if (!/^[0-9a-f]{32}$/.test(hash)) throw new Error('api_hash must be 32 hexadecimal characters (0-9, a-f).');
   const c = new TelegramClient(new StringSession(''), id, hash, {
-    connectionRetries: 1, autoReconnect: false, deviceModel: 'TeleDrive', appVersion: '1.0.002', systemVersion: 'Windows',
+    connectionRetries: 1, autoReconnect: false, deviceModel: 'TeleDrive', appVersion: '1.0.003', systemVersion: 'Windows',
   });
   c.setLogLevel('error');
   try {

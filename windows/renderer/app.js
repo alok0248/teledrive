@@ -671,8 +671,103 @@ function renderSync(sy) {
     atualizaAgenda();
   }
   $('syncProxima').textContent = !sy.auto ? 'Automatic sync is off.' : !sy.marcadas ? 'Select at least one chat for automatic sync to work.' : sy.proxima ? `Next sync: ${quando(Math.max(sy.proxima, Date.now()))}` : '';
+  renderDeletar(sy.deletar, sy.lixeira);
+  renderExcluidos(sy.exclude || []);
   desenharPastas(sy.pastas || []);
 }
+
+// ---------- deleting files / recycle bin ----------
+const fmtBytes = (n) => (n >= 1073741824 ? (n / 1073741824).toFixed(1) + ' GB' : n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : n >= 1024 ? Math.round(n / 1024) + ' KB' : (n || 0) + ' B');
+function renderDeletar(del, lix) {
+  if (del) {
+    if (document.activeElement !== $('delModo')) $('delModo').value = del.modo;
+    const sel = $('delRetencao');
+    if (![...sel.options].some((o) => Number(o.value) === Number(del.retencao))) sel.add(new Option(`${Math.round(del.retencao / 86400000)} day(s)`, String(del.retencao)));
+    if (document.activeElement !== sel) sel.value = String(del.retencao);
+    $('lblRetencao').classList.toggle('oculto', del.modo !== 'lixeira');
+    $('delDica').textContent = del.modo === 'keep'
+      ? 'Files removed from the drive stay on Telegram; folder channels keep their files too.'
+      : del.modo === 'telegram'
+        ? 'Deleting from the drive also deletes the message(s) from Telegram permanently. Messages in chats where your account cannot delete may stay on Telegram.'
+        : 'Deleted files are forwarded to the private channel "TeleDrive Recycle Bin" and removed from where they were on Telegram. Restore them until the keep time ends.';
+  }
+  const itens = (lix && lix.itens) || [];
+  $('btEsvaziarLixeira').disabled = !itens.length;
+  desenharLixeira(itens);
+}
+let lixAssin = '';
+function desenharLixeira(itens) {
+  const assin = JSON.stringify(itens);
+  if (assin === lixAssin) return;
+  lixAssin = assin;
+  const el = $('listaLixeira');
+  if (!itens.length) { el.innerHTML = '<p class="vazio">Recycle bin is empty.</p>'; return; }
+  el.innerHTML = '';
+  for (const it of itens) {
+    const row = document.createElement('div');
+    row.className = 'conv';
+    row.innerHTML = '<span class="t"></span><span class="tag"></span>';
+    row.querySelector('.t').textContent = it.path;
+    row.querySelector('.tag').textContent = `${fmtBytes(it.size || 0)} · deleted ${quando(it.deletedAt)} · ${it.expiresAt ? 'deletes ' + quando(it.expiresAt) : 'kept forever'}`;
+    const b = document.createElement('button');
+    b.className = 'sec'; b.textContent = 'Restore';
+    b.onclick = async () => { const r = await chamar(b, 'lixeiraRestaurar', it.id); if (r && r.path) toast(`Restored to ${r.path}.`); };
+    row.appendChild(b);
+    const d = document.createElement('button');
+    d.className = 'sec'; d.textContent = 'Delete now';
+    d.onclick = async () => { if (!confirm(`Permanently delete ${it.path} from Telegram?`)) return; if (await chamar(d, 'lixeiraApagar', it.id)) toast('Deleted permanently from Telegram.'); };
+    row.appendChild(d);
+    el.appendChild(row);
+  }
+}
+$('delModo').onchange = async () => {
+  $('lblRetencao').classList.toggle('oculto', $('delModo').value !== 'lixeira');
+  const r = await chamar($('delModo'), 'deletarConfig', { modo: $('delModo').value });
+  if (r && r.deletar) renderDeletar(r.deletar, r.lixeira);
+};
+$('delRetencao').onchange = async () => {
+  const r = await chamar($('delRetencao'), 'deletarConfig', { retencao: Number($('delRetencao').value) });
+  if (r && r.deletar) renderDeletar(r.deletar, r.lixeira);
+};
+$('btEsvaziarLixeira').onclick = async () => {
+  if (!confirm('Permanently delete every item in the recycle bin from Telegram?')) return;
+  const n = await chamar($('btEsvaziarLixeira'), 'lixeiraEsvaziar');
+  if (n !== null && n !== undefined) toast(`Recycle bin emptied (${n} item(s) deleted from Telegram).`);
+};
+
+// ---------- excluded folders ----------
+let exclAssin = '';
+function renderExcluidos(lista) {
+  const assin = JSON.stringify(lista);
+  if (assin === exclAssin) return;
+  exclAssin = assin;
+  const el = $('listaExcluidos');
+  if (!lista.length) { el.innerHTML = '<p class="vazio">No excluded folders.</p>'; return; }
+  el.innerHTML = '';
+  for (const x of lista) {
+    const row = document.createElement('div');
+    row.className = 'conv';
+    row.innerHTML = '<span class="t"></span><span class="tag">excluded</span>';
+    row.querySelector('.t').textContent = x.path;
+    const b = document.createElement('button');
+    b.className = 'sec'; b.textContent = 'Include again';
+    b.onclick = async () => {
+      if (await chamar(b, 'incluirCaminho', x.path)) {
+        toast('Folder included again: its files come back from Telegram.');
+        if (conversas) carregarConversas();
+      }
+    };
+    row.appendChild(b);
+    el.appendChild(row);
+  }
+}
+$('btExcluir').onclick = async () => {
+  const p = $('excluirCaminho').value.trim();
+  if (!p) return toast('Type the folder path to exclude, e.g. /Telegram/Chat Name', true);
+  const r = await chamar($('btExcluir'), 'excluirCaminho', p);
+  if (r) { $('excluirCaminho').value = ''; toast('Folder excluded from the drive.'); if (conversas) carregarConversas(); }
+};
+
 let pastasAssin = '';
 function desenharPastas(lista) {
   const assin = JSON.stringify(lista);
@@ -686,14 +781,28 @@ function desenharPastas(lista) {
     row.className = 'conv';
     row.innerHTML = '<span class="t"></span><span class="tag"></span>';
     row.querySelector('.t').textContent = p.path.slice(1) + (p.title && p.title !== p.path.slice(1) ? `  (channel "${p.title}")` : '');
-    row.querySelector('.tag').textContent = p.apagado ? 'channel deleted on Telegram' : p.off ? 'out of the drive' : `${p.arquivos} file(s) · synced`;
-    if (p.off && !p.apagado) {
+    row.querySelector('.tag').textContent = p.apagado ? 'channel deleted on Telegram' : p.excluida ? 'excluded from sync' : p.off ? 'out of the drive' : `${p.arquivos} file(s) · synced`;
+    if (p.excluida) {
+      const b = document.createElement('button');
+      b.className = 'sec'; b.textContent = 'Include again';
+      b.onclick = async () => { if (await chamar(b, 'incluirCaminho', p.path)) toast('Folder included again: its files come back from Telegram.'); };
+      row.appendChild(b);
+    } else if (!p.apagado) {
+      const x = document.createElement('button');
+      x.className = 'sec'; x.textContent = 'Exclude';
+      x.onclick = async () => {
+        if (!confirm(`Exclude "${p.path.slice(1)}" from the drive? It is removed from the drive and stops syncing. The files stay on Telegram.`)) return;
+        if (await chamar(x, 'excluirCaminho', p.path)) toast('Folder excluded from the drive.');
+      };
+      row.appendChild(x);
+    }
+    if (p.off && !p.apagado && !p.excluida) {
       const b = document.createElement('button');
       b.className = 'sec'; b.textContent = 'Bring back';
       b.onclick = async () => { if (await chamar(b, 'reativarPasta', p.chave)) toast('Folder back in the drive. The files show up as they load.'); };
       row.appendChild(b);
     }
-    if (p.off || p.apagado) {
+    if ((p.off || p.apagado) && !p.excluida) {
       const f = document.createElement('button');
       f.className = 'sec'; f.textContent = 'Remove from list';
       f.onclick = async () => {
@@ -713,13 +822,25 @@ function desenharConversas() {
   const mostrar = conversas.filter((c) => !f || c.title.toLowerCase().includes(f));
   if (!mostrar.length) { lista.innerHTML = '<p class="vazio">No chats found.</p>'; return; }
   for (const c of mostrar) {
-    const el = document.createElement('label');
+    const el = document.createElement('div');
     el.className = 'conv';
-    el.innerHTML = '<input type="checkbox"><span class="t"></span><span class="tag"></span>';
-    el.querySelector('input').checked = c.on;
-    el.querySelector('input').onchange = (e) => { c.on = e.target.checked; };
+    el.innerHTML = '<input type="checkbox"><span class="t"></span><span class="tag"></span><button class="sec"></button>';
+    const cb = el.querySelector('input');
+    cb.checked = c.on && !c.excluido;
+    cb.disabled = !!c.excluido;
+    cb.onchange = (e) => { c.on = e.target.checked; };
     el.querySelector('.t').textContent = c.title;
-    el.querySelector('.tag').textContent = [rotulo[c.kind], c.kind !== 'salvas' && c.criador ? 'yours' : '', c.jaSincronizada ? 'synced' : ''].filter(Boolean).join(' · ');
+    el.querySelector('.tag').textContent = [rotulo[c.kind], c.kind !== 'salvas' && c.criador ? 'yours' : '', c.arquivado ? 'archived' : '', c.excluido ? 'excluded' : '', c.jaSincronizada ? 'synced' : ''].filter(Boolean).join(' · ');
+    const bt = el.querySelector('button');
+    bt.textContent = c.excluido ? 'Include' : 'Exclude';
+    bt.onclick = async () => {
+      const r = await chamar(bt, c.excluido ? 'incluirCaminho' : 'excluirCaminho', c.pasta);
+      if (!r) return;
+      c.excluido = !c.excluido; if (c.excluido) c.on = false;
+      if (!c.excluido) { c.on = true; chamar(null, 'salvarSync', { conversas: [{ key: c.key, title: c.title, kind: c.kind, ref: c.ref, on: true }] }); }
+      desenharConversas();
+      toast(c.excluido ? 'Chat excluded from sync.' : 'Chat included again.');
+    };
     lista.appendChild(el);
   }
 }

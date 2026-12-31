@@ -10,7 +10,7 @@
 // Tudo fica no índice (meta.pastas), então os outros computadores recebem junto.
 const path = require('path');
 const { keyOf, parentOf, baseOf, norm } = require('./index-store');
-const { nomeSeguro, chaveDaParte, PASTA_RAIZ } = require('./sync');
+const { nomeSeguro, chaveDaParte, PASTA_RAIZ, estaExcluido } = require('./sync');
 
 const ESPERA_LEGENDA = 10 * 60 * 1000; // arquivos enviados pela unidade de outro PC: espera o índice dele chegar
 // Caption of a split upload made by the drive: "📁 /software/file.iso (part 1/4)" (older builds: "parte").
@@ -50,6 +50,7 @@ class Pastas {
   async canalPara(p) {
     const top = this.topo(p);
     if (!top || norm(p) === top) return null;
+    if (estaExcluido(this.index, top)) return null;
     const node = this.index.get(top);
     if (!node || node.type !== 'dir') return null;
     const e = this.entrada(top);
@@ -175,12 +176,17 @@ class Pastas {
   async detectar() {
     const canais = await this.tg.meusCanais();
     const chats = this.index.meta.sync?.chats || {};
+    const lixId = this.index.meta.lixeira?.ref?.id ? String(this.index.meta.lixeira.ref.id) : null;
     const vistos = new Set();
     for (const c of canais) {
+      if (lixId && String(c.id) === lixId) continue; // recycle bin channel
+      const ent = this.porCanal(c.id);
+      const entExcluida = ent && estaExcluido(this.index, ent.path);
+      if (!ent && estaExcluido(this.index, '/' + nomeSeguro(c.title, 'Channel'))) { vistos.add(String(c.id)); continue; }
       vistos.add(String(c.id));
-      const e = this.porCanal(c.id);
+      const e = ent;
       if (e) {
-        if (e.off || c.title === e.title) continue;
+        if (e.off || entExcluida || c.title === e.title) continue;
         const novo = '/' + nomeSeguro(c.title, 'Channel');
         if (keyOf(novo) !== keyOf(e.path) && !this.index.get(novo) && this.index.get(e.path)) {
           this.index.move(e.path, novo);
@@ -277,7 +283,7 @@ class Pastas {
     for (const n of this.index.nodes.values()) if (n.type === 'file') for (const pt of n.parts || []) conhecidas.add(tag(pt));
     let total = 0;
     for (const e of Object.values(this.mapa())) {
-      if (e.off) continue;
+      if (e.off || estaExcluido(this.index, e.path)) continue;
       if (!this.index.get(e.path)) this.index.mkdirp(e.path, true);
       const ck = 'c' + e.ref.id;
       let maior = e.lastId || 0, novos = 0, menorAdiado = Infinity;
@@ -362,7 +368,7 @@ class Pastas {
   /** Arquivos apagados direto no canal (pelo celular) somem da pasta. */
   async verificarApagados() {
     for (const e of Object.values(this.mapa())) {
-      if (e.off) continue;
+      if (e.off || estaExcluido(this.index, e.path)) continue;
       const itens = [];
       const walk = (k) => {
         for (const ck of this.index.children.get(k) || []) {
@@ -433,7 +439,7 @@ class Pastas {
     return Object.entries(this.mapa()).map(([k, e]) => {
       let arquivos = 0;
       if (!e.off) for (const n of this.index.nodes.values()) if (n.type === 'file' && keyOf(n.path).startsWith(k + '/')) arquivos++;
-      return { chave: k, path: e.path, title: e.title, off: !!e.off, apagado: !!e.apagado, arquivos };
+      return { chave: k, path: e.path, title: e.title, off: !!e.off, apagado: !!e.apagado, excluida: estaExcluido(this.index, e.path), arquivos };
     }).sort((a, b) => a.path.localeCompare(b.path, 'pt-BR'));
   }
 }

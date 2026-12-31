@@ -111,10 +111,16 @@ class TransferManager {
       Promise.resolve().then(async () => {
         try {
           const p = norm(it.remote);
-          let removed = [];
-          try { removed = this.engine.index.remove(p); this.engine.index.saveNow(); this.engine.index.changed(); } catch { /* not in index */ }
-          if (removed.length && this.engine.apagarOrfas) await this.engine.apagarOrfas(removed);
-          else if (removed.length && this.engine.tg) await this.engine.tg.deleteMessages(removed.map((x) => x.msgId), null).catch(() => {});
+          try {
+            if (this.engine.apagarCaminho) { await this.engine.apagarCaminho(p); this.engine.index.saveNow(); }
+            else {
+              let removed = [];
+              try { removed = this.engine.index.remove(p); this.engine.index.saveNow(); this.engine.index.changed(); } catch { /* not in index */ }
+              if (removed.length && this.engine.apagarOrfas) await this.engine.apagarOrfas(removed);
+            }
+          } catch (e) {
+            if (e.code !== 'ENOENT') this.log('Delete failed:', e.errorMessage || e.message);
+          }
         } finally { it._remove = true; this._emit(); }
       });
     }

@@ -4,13 +4,13 @@ const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
 const http = require('http');
-const { IndexStore, norm } = require('./index-store');
+const { IndexStore, norm, keyOf, parentOf, tagParte } = require('./index-store');
 const { TelegramStorage } = require('./telegram');
 const { DriveServer } = require('./webdav');
 const { Mounter, winfspInstalled, freeLetters, limparCacheAntigo } = require('./mount');
 const { lerChaveEmbutida } = require('./chave-api');
 const QRCode = require('qrcode');
-const { importarConversas, mesclarIndices, migrarCategorias, reconciliarMensagensPrincipal } = require('./sync');
+const { importarConversas, mesclarIndices, migrarCategorias, reconciliarMensagensPrincipal, PASTA_RAIZ, estaExcluido, pastaDaConversa, caminhoLivre } = require('./sync');
 const { Pastas } = require('./pastas');
 const { Miniaturas } = require('./miniaturas');
 const cifra = require('./cifra');
@@ -1130,24 +1130,305 @@ class Engine {
     const chats = Object.values(sy.chats || {});
     return {
       rodando: !!this._sync, progresso: this._syncProg || null, ultimo: sy.ultimo || null,
-      marcadas: chats.filter((c) => c.on).length, auto: this.config.syncAuto !== false, ultimaBusca: this._ultimaBusca || null,
+      marcadas: chats.filter((c) => c.on && !estaExcluido(this.index, pastaDaConversa(c))).length, auto: this.config.syncAuto !== false, ultimaBusca: this._ultimaBusca || null,
       modo: this.config.syncModo === 'horario' ? 'horario' : 'intervalo', intervaloMin: this._intervaloSync(), horario: this.config.syncHorario || '03:00',
       proxima: this._proximaSync(),
       pastas: this.pastas.lista(),
+      exclude: Object.values(this.index.meta.exclude || {}).filter((e) => e && e.on !== false).map((e) => ({ path: e.path })),
+      deletar: this._deleteCfg(),
+      lixeira: this.lixeiraInfo(),
     };
   }
 
   async listarConversas() {
     if (!this.tg) throw new Error('Sign in to Telegram first.');
     const pastaIds = new Set(Object.values(this.index.meta.pastas || {}).map((e) => String(e.ref.id)));
-    const lista = (await this.tg.listarConversas()).filter((c) => !(c.ref.type === 'channel' && (pastaIds.has(String(c.ref.id)) || (c.kind === 'canal' && c.criador && c.privado))));
+    const lixId = this.index.meta.lixeira?.ref?.id ? String(this.index.meta.lixeira.ref.id) : null;
+    const lista = (await this.tg.listarConversas()).filter((c) => !(c.ref.type === 'channel' && (pastaIds.has(String(c.ref.id)) || (lixId && String(c.ref.id) === lixId))));
     const salvas = this.index.meta.sync?.chats;
     for (const c of lista) {
       const s = salvas?.[c.key];
-      c.on = s ? !!s.on : (!salvas && (c.kind === 'salvas' || c.criador)); // 1ª vez: Mensagens Salvas + o que é seu
+      c.pasta = pastaDaConversa(c);
+      c.excluido = estaExcluido(this.index, c.pasta);
+      c.on = c.excluido ? false : (s ? !!s.on : (!salvas && (c.kind === 'salvas' || c.criador))); // 1ª vez: Mensagens Salvas + o que é seu
       c.jaSincronizada = !!(s && s.lastId);
     }
     return lista;
+  }
+
+  /** Excludes a folder from the drive: removes it from the index (files stay on Telegram) and stops syncing it. */
+  excluirCaminho(p) {
+    const alvo = norm(String(p || '').trim());
+    if (!alvo || alvo === '/') throw new Error('Choose a folder to exclude.');
+    if (keyOf(alvo) === keyOf(PASTA_RAIZ)) throw new Error('The Telegram folder itself cannot be excluded.');
+    const meta = this.index.meta;
+    meta.exclude = meta.exclude || {};
+    meta.exclude[keyOf(alvo)] = { path: alvo, on: true, at: Date.now() };
+    for (const e of Object.values(meta.pastas || {})) {
+      if (keyOf(e.path) === keyOf(alvo) && !e.off) { e.off = true; e.at = Date.now(); }
+    }
+    let tinha = false;
+    if (this.index.get(alvo)) { this.index.remove(alvo); tinha = true; }
+    this.index.changed();
+    this.log(`Folder ${alvo} excluded from the drive${tinha ? ' (removed from the drive)' : ''}. Its files stay on Telegram and nothing new is synced.`);
+    this._emit();
+    return this._syncInfo();
+  }
+
+  /** Removes an exclusion: clears the tombstones and rewinds the chat/folder cursors so the files come back. */
+  incluirCaminho(p) {
+    const alvo = norm(String(p || '').trim());
+    const k = keyOf(alvo);
+    const meta = this.index.meta;
+    if (meta.exclude && meta.exclude[k]) meta.exclude[k] = { path: alvo, on: false, at: Date.now() };
+    this.index.clearTombstonesPrefix(alvo);
+    let chat = false;
+    for (const c of Object.values(meta.sync?.chats || {})) {
+      if (keyOf(pastaDaConversa(c)) === k) { c.lastId = 0; c.at = Date.now(); chat = true; }
+    }
+    for (const e of Object.values(meta.pastas || {})) {
+      if (keyOf(e.path) === k && e.off) { e.off = false; e.lastId = 0; e.at = Date.now(); }
+    }
+    this.index.changed();
+    this.log(`Folder ${alvo} included again: the files come back from Telegram.`);
+    this._emit();
+    this.cicloPastas(false).catch(() => {});
+    if (chat) this.sincronizar().catch(() => {});
+    return this._syncInfo();
+  }
+
+  // ---------- Deleting files: drive only / Telegram recycle bin / permanently on Telegram ----------
+  _deleteCfg() {
+    const d = this.index.meta.deletar || {};
+    return { modo: ['keep', 'lixeira', 'telegram'].includes(d.modo) ? d.modo : 'keep', retencao: Number(d.retencao) || 0 };
+  }
+
+  setDeleteConfig({ modo, retencao } = {}) {
+    const cur = this._deleteCfg();
+    const novo = { modo: cur.modo, retencao: cur.retencao, at: Date.now() };
+    if (modo !== undefined) novo.modo = ['keep', 'lixeira', 'telegram'].includes(modo) ? modo : 'keep';
+    if (retencao !== undefined) {
+      const r = Number(retencao) || 0;
+      novo.retencao = r === 0 ? 0 : Math.max(60 * 1000, Math.min(10 * 365 * 24 * 3600 * 1000, r));
+    }
+    this.index.meta.deletar = novo;
+    this.index.changed();
+    const horas = novo.retencao ? Math.round(novo.retencao / 3600000) : 0;
+    this.log(`Deleting files: ${novo.modo === 'keep' ? 'remove from drive only (keep on Telegram)' : novo.modo === 'lixeira' ? `move to the Telegram recycle bin (kept ${horas ? horas + ' h' : 'forever'})` : 'delete permanently from Telegram too'}.`);
+    this._emit();
+    return this._syncInfo();
+  }
+
+  _lixeiraMeta(ref) {
+    const m = this.index.meta;
+    if (!m.lixeira || typeof m.lixeira !== 'object') m.lixeira = { ref: ref || null, itens: {}, limpos: {} };
+    if (ref) m.lixeira.ref = ref;
+    if (!m.lixeira.itens) m.lixeira.itens = {};
+    if (!m.lixeira.limpos) m.lixeira.limpos = {};
+    return m.lixeira;
+  }
+
+  lixeiraInfo() {
+    const lix = this.index.meta.lixeira;
+    const itens = Object.values(lix?.itens || {}).map((it) => ({
+      id: it.id, path: it.path, size: it.size || 0, deletedAt: it.deletedAt || 0, expiresAt: it.expiresAt || 0, partes: (it.parts || []).length,
+    })).sort((a, b) => (b.deletedAt || 0) - (a.deletedAt || 0));
+    return { ref: lix?.ref || null, itens };
+  }
+
+  async _lixeiraCanal() {
+    const atual = this.index.meta.lixeira?.ref || null;
+    const r = await this.tg.ensureRecycleChannel(atual);
+    const ref = { type: 'channel', id: String(r.id), hash: String(r.hash) };
+    this._lixeiraMeta(ref);
+    if (r.created) this.log(`Created the private channel "${r.title}" to keep deleted files.`);
+    else if (!atual || String(atual.id) !== ref.id) this.index.changed();
+    return ref;
+  }
+
+  /** Deletes the parts from Telegram regardless of the chat (used by the "delete permanently" mode). */
+  async apagarDoTelegram(parts) {
+    if (!this.tg || !this.tg.peer || !parts || !parts.length) return;
+    const usados = this.index.usedTags();
+    const grupos = new Map();
+    for (const pt of parts) {
+      if (!pt || !Number.isInteger(pt.msgId)) continue;
+      if (usados.has(tagParte(pt))) continue; // another file still uses this message
+      const k = pt.chat ? JSON.stringify(pt.chat) : '';
+      if (!grupos.has(k)) grupos.set(k, new Set());
+      grupos.get(k).add(pt.msgId);
+    }
+    let ok = 0, falhas = 0;
+    for (const [k, ids] of grupos) {
+      const ref = k ? JSON.parse(k) : null;
+      try { await this.tg.deleteMessages([...ids], ref); ok += ids.size; }
+      catch (e) { falhas += ids.size; this.log(`Could not delete ${ids.size} message(s) on Telegram: ${e.errorMessage || e.message}`); }
+    }
+    if (ok || falhas) this.log(`Permanently deleted ${ok} message(s) from Telegram${falhas ? ` (${falhas} could not be deleted)` : ''}.`);
+  }
+
+  /** Moves the removed parts to the private recycle-bin channel on Telegram and removes the originals. */
+  async moverParaLixeira(origem, parts) {
+    if (!this.tg || !this.tg.peer) { this.log('Recycle bin needs Telegram: file removed from the drive only.'); return; }
+    const usados = this.index.usedTags();
+    const vistos = new Set();
+    const unicos = [];
+    for (const pt of parts || []) {
+      if (!pt || !Number.isInteger(pt.msgId)) continue;
+      const t = tagParte(pt);
+      if (vistos.has(t) || usados.has(t)) continue;
+      vistos.add(t); unicos.push(pt);
+    }
+    if (!unicos.length) return;
+    let ref;
+    try { ref = await this._lixeiraCanal(); }
+    catch (e) { this.log('Could not open the Telegram recycle bin (file removed from the drive only):', e.errorMessage || e.message); return; }
+    const grupos = new Map();
+    for (const pt of unicos) {
+      const k = pt.chat ? JSON.stringify(pt.chat) : '';
+      if (!grupos.has(k)) grupos.set(k, []);
+      grupos.get(k).push(pt);
+    }
+    const novas = []; // {part, de, idOriginal}
+    for (const [k, lista] of grupos) {
+      const de = k ? JSON.parse(k) : null;
+      for (let a = 0; a < lista.length; a += 100) {
+        const lote = lista.slice(a, a + 100);
+        let novos;
+        try { novos = await this.tg.encaminhar(de, lote.map((x) => x.msgId), ref); }
+        catch (e) { this.log(`Could not move ${lote.length} file(s) to the recycle bin: ${e.errorMessage || e.message}`); continue; }
+        lote.forEach((pt, i) => {
+          if (!novos[i]) return;
+          const np = { msgId: novos[i], size: pt.size || 0, chat: ref, dono: true };
+          if (pt.thumb) np.thumb = pt.thumb;
+          if (pt.cx) np.cx = pt.cx;
+          novas.push({ part: np, de, idOriginal: pt.msgId });
+        });
+      }
+    }
+    if (!novas.length) {
+      this.log(`Could not move ${origem} to the recycle bin: the file was removed from the drive only.`);
+      return;
+    }
+    // delete the originals (best effort: if a chat does not allow it, the copy in the bin is still there)
+    const porOrigem = new Map();
+    for (const x of novas) {
+      const k = x.de ? JSON.stringify(x.de) : '';
+      if (!porOrigem.has(k)) porOrigem.set(k, { ref: x.de, ids: new Set() });
+      porOrigem.get(k).ids.add(x.idOriginal);
+    }
+    for (const { ref: de, ids } of porOrigem.values()) {
+      try { await this.tg.deleteMessages([...ids], de); }
+      catch (e) { this.log(`The original message(s) could not be removed from where they were (${e.errorMessage || e.message}); the recycle bin copy is kept.`); }
+    }
+    const now = Date.now();
+    const { retencao } = this._deleteCfg();
+    const lix = this._lixeiraMeta(ref);
+    const item = {
+      id: 'l' + now.toString(36) + crypto.randomBytes(3).toString('hex'),
+      path: norm(origem), size: novas.reduce((a, x) => a + (x.part.size || 0), 0),
+      deletedAt: now, expiresAt: retencao ? now + retencao : 0,
+      parts: novas.map((x) => x.part),
+    };
+    lix.itens[item.id] = item;
+    this.index.changed();
+    this.log(`Moved to the Telegram recycle bin: ${item.path}${retencao ? ` (kept until ${new Date(item.expiresAt).toLocaleString()})` : ' (kept until you delete it)'}.`);
+  }
+
+  async _apagarItensLixeira(itens, lix) {
+    const grupos = new Map();
+    for (const it of itens) {
+      for (const pt of it.parts || []) {
+        if (!pt || !Number.isInteger(pt.msgId)) continue;
+        const k = pt.chat ? JSON.stringify(pt.chat) : '';
+        if (!grupos.has(k)) grupos.set(k, new Set());
+        grupos.get(k).add(pt.msgId);
+      }
+    }
+    for (const [k, ids] of grupos) {
+      try { await this.tg.deleteMessages([...ids], k ? JSON.parse(k) : null); }
+      catch (e) { this.log(`Could not delete ${ids.size} recycle bin message(s) on Telegram: ${e.errorMessage || e.message}`); }
+    }
+    const now = Date.now();
+    for (const it of itens) { delete lix.itens[it.id]; lix.limpos[it.id] = now; }
+    this.index.changed();
+  }
+
+  async restaurarLixeira(id) {
+    const lix = this.index.meta.lixeira;
+    const item = lix && lix.itens && lix.itens[id];
+    if (!item) throw new Error('Item not found in the recycle bin.');
+    if (!this.tg || !this.tg.peer) throw new Error('Sign in to Telegram first.');
+    const pai = parentOf(item.path);
+    const noPai = this.index.get(pai);
+    if (noPai && noPai.type !== 'dir') throw new Error(`Cannot restore: ${pai} is a file.`);
+    this.index.mkdirp(pai, true);
+    const p = caminhoLivre(this.index, item.path);
+    this.index.putFile(p, { size: item.size || 0, parts: item.parts || [], mtime: item.deletedAt || Date.now() });
+    delete lix.itens[id];
+    lix.limpos[id] = Date.now();
+    this.index.changed();
+    this.log(`Restored from the recycle bin: ${p}.`);
+    this._emit();
+    return { path: p, sync: this._syncInfo() };
+  }
+
+  async apagarLixeira(id) {
+    const lix = this.index.meta.lixeira;
+    const item = lix && lix.itens && lix.itens[id];
+    if (!item) return false;
+    await this._apagarItensLixeira([item], lix);
+    this.log(`Deleted permanently from Telegram (recycle bin): ${item.path}.`);
+    this._emit();
+    return true;
+  }
+
+  async esvaziarLixeira() {
+    const lix = this.index.meta.lixeira;
+    const itens = Object.values(lix?.itens || {});
+    if (!itens.length) return 0;
+    await this._apagarItensLixeira(itens, lix);
+    this.log(`Recycle bin emptied: ${itens.length} item(s) permanently deleted from Telegram.`);
+    this._emit();
+    return itens.length;
+  }
+
+  /** Auto purge: recycled items whose keep time ended are deleted from Telegram. */
+  async limparLixeira() {
+    const lix = this.index.meta.lixeira;
+    if (!lix || !lix.itens || !Object.keys(lix.itens).length) return 0;
+    const now = Date.now();
+    const vencidos = Object.values(lix.itens).filter((it) => it.expiresAt && it.expiresAt <= now);
+    if (!vencidos.length) return 0;
+    await this._apagarItensLixeira(vencidos, lix);
+    this.log(`Recycle bin: ${vencidos.length} expired item(s) permanently deleted from Telegram.`);
+    this._emit();
+    return vencidos.length;
+  }
+
+  /** Applies the configured delete mode to a path removed from the drive. */
+  async _aoApagar(p, removed, manter, arquivos) {
+    const { modo } = this._deleteCfg();
+    if (modo === 'telegram') { await this.apagarDoTelegram(removed || []); return; }
+    if (modo === 'lixeira') {
+      const lista = arquivos && arquivos.length ? arquivos : [{ path: p, parts: removed || [] }];
+      for (const f of lista) { if (!f.parts || !f.parts.length) continue; await this.moverParaLixeira(f.path, f.parts); }
+      return;
+    }
+    if (!removed || !removed.length) return;
+    if (!manter) await this.apagarOrfas(removed);
+  }
+
+  /** Deletes a path from the drive using the same rules as the mounted drive (used by the in-app transfer list). */
+  async apagarCaminho(p) {
+    const alvo = norm(p);
+    const arquivos = this.index.filesUnder(alvo);
+    const manter = this.pastas.antesDeApagar(alvo);
+    const removed = this.index.remove(alvo);
+    await this._aoApagar(alvo, removed, manter, arquivos);
+    this.index.changed();
+    this._emit();
+    return true;
   }
 
   _intervaloSync() { return Math.max(5, Math.min(24 * 60, Number(this.config.syncIntervaloMin) || 15)); }
@@ -1237,6 +1518,9 @@ class Engine {
     // (own timer, outside the folder/sync queue), never as part of the visible Sync status.
     this._tReconcil = setInterval(() => { this.reconciliarApagados().catch(() => {}); }, 30 * 60 * 1000);
     this._tReconcil1 = setTimeout(() => { this.reconciliarApagados().catch(() => {}); }, 5 * 60 * 1000);
+    // recycle bin: remove expired items from Telegram (own timer, never blocks the drive)
+    this._tLixeira = setInterval(() => { this.limparLixeira().catch((e) => this.log('Recycle bin:', e.errorMessage || e.message)); }, 15 * 60 * 1000);
+    this._tLixeira1 = setTimeout(() => { this.limparLixeira().catch((e) => this.log('Recycle bin:', e.errorMessage || e.message)); }, 30 * 1000);
   }
 
   /** Pastas = canais: cria canais de pastas novas, detecta canais novos, traz o que chegou nos canais. */
@@ -1300,6 +1584,7 @@ class Engine {
     this._parando = true;
     clearInterval(this._tBusca); clearInterval(this._tSync); clearTimeout(this._tSync1); clearInterval(this._tPastas); clearTimeout(this._tPastas1);
     clearInterval(this._tReconcil); clearTimeout(this._tReconcil1);
+    clearInterval(this._tLixeira); clearTimeout(this._tLixeira1);
   }
 
   async _startServer() {
@@ -1309,7 +1594,7 @@ class Engine {
     this.server = new DriveServer({
       index: this.index, storage: this.tg, token: this.token, log: this.log, onActivity: () => this._emit(),
       playbackPriority: this.config.playbackPriority !== false,
-      ganchos: { chaveCifra: () => (this.config.cifrar && this.tg && this.tg.chave) || null, podeAbrirCifrado: () => !!(this.tg && this.tg.chave), canalPara: (p) => pa.canalPara(p), aoCriarPasta: (p) => pa.aoCriarPasta(p), aoMover: (a, b, c) => pa.aoMover(a, b, c), antesDeApagar: (p) => pa.antesDeApagar(p), aoListar: (arqs) => { if (this.tg) this.tg.preaquecer(arqs); this.miniaturas.priorizar(arqs); } },
+      ganchos: { chaveCifra: () => (this.config.cifrar && this.tg && this.tg.chave) || null, podeAbrirCifrado: () => !!(this.tg && this.tg.chave), canalPara: (p) => pa.canalPara(p), aoCriarPasta: (p) => pa.aoCriarPasta(p), aoMover: (a, b, c) => pa.aoMover(a, b, c), antesDeApagar: (p) => pa.antesDeApagar(p), aoApagar: async (p, removed, manter, arquivos) => { try { await this._aoApagar(p, removed, manter, arquivos); } catch (e) { this.log('Delete:', e.errorMessage || e.message); } }, aoListar: (arqs) => { if (this.tg) this.tg.preaquecer(arqs); this.miniaturas.priorizar(arqs); } },
     });
     await this.server.listen(0);
     this.log('Local server ready on port', this.server.port);

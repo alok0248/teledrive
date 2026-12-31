@@ -286,6 +286,18 @@ class IndexStore {
     return s;
   }
 
+  /** Files under p (p itself when it is a file), each with a copy of its parts. Used by the delete modes. */
+  filesUnder(p) {
+    const out = [];
+    const walk = (nd) => {
+      if (!nd) return;
+      if (nd.type === 'dir') { for (const c of this.children.get(keyOf(nd.path)) || []) walk(this.nodes.get(c)); }
+      else out.push({ path: nd.path, size: nd.size || 0, parts: (nd.parts || []).map((x) => ({ ...x })) });
+    };
+    walk(this.get(p));
+    return out;
+  }
+
   stats() {
     let files = 0, dirs = 0, bytes = 0;
     for (const n of this.nodes.values()) {

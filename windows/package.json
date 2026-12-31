@@ -1,6 +1,6 @@
 {
   "name": "teledrive",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "TeleDrive - use Telegram as an unlimited drive on Windows",
   "main": "main.js",
   "author": "TeleDrive",

@@ -141,7 +141,8 @@ details summary { cursor: pointer; color: var(--azul); font-size: 13px; margin-b
 #avisoWinfsp { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; }
 #avisoWinfsp span { flex: 1 1 320px; }
 #listaPastas .conv { cursor: default; }
-#listaPastas button { padding: 6px 12px; font-size: 12px; }
+#listaPastas button, #listaConv button, #listaLixeira button, #listaExcluidos button { padding: 6px 12px; font-size: 12px; }
+#listaLixeira .conv, #listaExcluidos .conv { cursor: default; }
 
 /* transfer queue rows */
 .lista-transf { max-height: 420px; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; padding-right: 6px; }

@@ -139,7 +139,7 @@
     <div class="cartao">
       <h2>How it looks in the drive</h2>
       <p class="dica caminho">TeleDrive\Telegram\<b>Chat name</b>\Photos · Videos · Music · Documents · Programs · Archives · Other</p>
-      <p class="dica">Deleting a file from that folder only removes it from the drive: the original message stays on Telegram. Stickers, GIFs, voice notes and round videos are left out.</p>
+      <p class="dica">What happens when you delete a file is set in <b>Deleting files</b> below. Stickers, GIFs, voice notes and round videos are left out.</p>
       <div class="sync-status" id="syncStatus">Not synced yet.</div>
       <div class="barra oculto" id="syncBarra"><i class="anda"></i></div>
       <div class="acoes">
@@ -159,14 +159,50 @@
       <p class="dica" id="syncProxima"></p>
     </div>
     <div class="cartao">
+      <h2>Deleting files</h2>
+      <p class="dica">Choose what happens when you delete a file or folder from the drive.</p>
+      <div class="linha">
+        <label>When deleting<select id="delModo">
+          <option value="keep">Remove from the drive only (keep on Telegram)</option>
+          <option value="lixeira">Move to the Telegram recycle bin</option>
+          <option value="telegram">Delete permanently from Telegram too</option>
+        </select></label>
+        <label id="lblRetencao">Keep in the recycle bin<select id="delRetencao">
+          <option value="86400000">1 day</option>
+          <option value="259200000">3 days</option>
+          <option value="604800000">1 week</option>
+          <option value="1209600000">2 weeks</option>
+          <option value="2592000000">1 month</option>
+          <option value="7776000000">3 months</option>
+          <option value="15552000000">6 months</option>
+          <option value="31536000000">1 year</option>
+          <option value="0">Forever (delete by hand)</option>
+        </select></label>
+      </div>
+      <p class="dica" id="delDica"></p>
+      <h2>Recycle bin</h2>
+      <p class="dica">Deleted files are kept in a private channel on Telegram ("TeleDrive Recycle Bin") and removed from Telegram automatically when the keep time ends. Restore puts a file back in the drive.</p>
+      <div class="acoes"><button class="sec" id="btEsvaziarLixeira">Empty recycle bin</button></div>
+      <div class="convs" id="listaLixeira"><p class="vazio">Recycle bin is empty.</p></div>
+    </div>
+    <div class="cartao">
+      <h2>Excluded folders</h2>
+      <p class="dica">Folders listed here are removed from the drive and are not synced. Their files stay on Telegram; include a folder again to bring its files back.</p>
+      <div class="linha">
+        <input id="excluirCaminho" placeholder="e.g. /Telegram/Big Backup or /Videos" spellcheck="false">
+        <button class="sec" id="btExcluir">Exclude folder</button>
+      </div>
+      <div class="convs" id="listaExcluidos"><p class="vazio">No excluded folders.</p></div>
+    </div>
+    <div class="cartao">
       <h2>Folders = private channels</h2>
       <p class="dica">Every folder you create in the drive (outside the Telegram folder) becomes a <b>private channel</b> with the same name, and its files are stored there. And every private channel you create on Telegram, even from your phone, becomes a folder here. What you send in the channel shows up in the folder, and what you delete in the channel disappears from the folder. Renaming the folder renames the channel.</p>
-      <p class="dica">Deleting the whole folder only removes it from the drive: the channel stays on Telegram, with everything, and you can bring it back here.</p>
+      <p class="dica">Deleting the whole folder follows the <b>Deleting files</b> setting above. Use <b>Exclude</b> to stop syncing a folder's channel without deleting anything.</p>
       <div class="convs" id="listaPastas"><p class="vazio">No folders yet. Create a folder in the drive or a private channel on Telegram.</p></div>
     </div>
     <div class="cartao">
       <h2>Chats to sync</h2>
-      <p class="dica">Pick where to bring files from (they go into the Telegram folder). Your private channels don't show up here because they already became folders.</p>
+      <p class="dica">Pick where to bring files from (they go into the Telegram folder). Archived chats and channels are listed too. Your private channels don't show up here because they already became folders.</p>
       <div class="linha">
         <input id="filtroConv" placeholder="Search chats..." spellcheck="false">
         <button class="sec" id="btMarcarMeus">Only mine</button>
@@ -389,7 +425,7 @@
 
 <footer class="rodape">
   <span>By <b>headhuntrr</b> · Based on dimzfrantic → Xerife TeleDisco</span>
-  <span id="versaoApp">v1.0.002</span>
+  <span id="versaoApp">v1.0.003</span>
 </footer>
 <script type="module" src="app.js"></script>
 </body>

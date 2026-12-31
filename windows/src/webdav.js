@@ -388,11 +388,13 @@ class DriveServer {
   }
 
   async _delete(req, res, p) {
+    const arquivos = this.index.filesUnder(p);
     const manter = this.ganchos.antesDeApagar ? this.ganchos.antesDeApagar(p) : false;
     const stg = this.staged.get(norm(p));
     if (stg) { this.staged.delete(norm(p)); try { fs.rmSync(stg.tempPath, { force: true }); } catch { } }
     const removed = this.index.remove(p);
-    if (!manter) await this._deleteOrphans(removed);
+    if (this.ganchos.aoApagar) { try { await this.ganchos.aoApagar(p, removed, manter, arquivos); } catch (e) { this.log('Delete:', e.errorMessage || e.message); } }
+    else if (!manter) await this._deleteOrphans(removed);
     res.writeHead(204);
     res.end();
   }

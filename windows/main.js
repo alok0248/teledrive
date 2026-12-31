@@ -290,6 +290,12 @@ ipcMain.handle('sincronizar', wrap(() => { engine.sincronizar().catch((e) => sen
 ipcMain.handle('buscarMudancas', wrap(() => engine.buscarMudancas()));
 ipcMain.handle('reativarPasta', wrap((k) => engine.reativarPasta(k)));
 ipcMain.handle('esquecerPasta', wrap((k) => engine.esquecerPasta(k)));
+ipcMain.handle('excluirCaminho', wrap((p) => engine.excluirCaminho(p)));
+ipcMain.handle('incluirCaminho', wrap((p) => engine.incluirCaminho(p)));
+ipcMain.handle('deletarConfig', wrap((o) => engine.setDeleteConfig(o || {})));
+ipcMain.handle('lixeiraRestaurar', wrap((id) => engine.restaurarLixeira(id)));
+ipcMain.handle('lixeiraApagar', wrap((id) => engine.apagarLixeira(id)));
+ipcMain.handle('lixeiraEsvaziar', wrap(() => engine.esvaziarLixeira()));
 ipcMain.handle('sair', wrap(async () => { await engine.logout(); }));
 ipcMain.handle('abrirDados', wrap(() => shell.openPath(dataDir)));
 

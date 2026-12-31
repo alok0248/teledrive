@@ -56,6 +56,24 @@ function caminhoLivre(index, p) {
   for (let i = 2; ; i++) { const c = `${base} (${i})${ext}`; if (!index.get(c)) return c; }
 }
 
+/** true when p (or one of its parent folders) is in the excluded list (meta.exclude). */
+function estaExcluido(index, p) {
+  const ex = index && index.meta && index.meta.exclude;
+  if (!ex) return false;
+  const k = keyOf(p);
+  const segs = k.split('/').filter(Boolean);
+  let cur = '';
+  for (const s of segs) {
+    cur += '/' + s;
+    const e = ex[cur];
+    if (e && e.on !== false) return true;
+  }
+  return false;
+}
+
+/** Drive folder used for a synced chat: /Telegram/<safe chat name>. */
+const pastaDaConversa = (c) => `${PASTA_RAIZ}/${nomeSeguro(c.title, 'Chat')}`;
+
 /**
  * Importa os arquivos novos das conversas marcadas.
  * @param tg TelegramStorage   @param index IndexStore   @param conversas lista de meta.sync.chats marcadas
@@ -66,8 +84,9 @@ async function importarConversas(tg, index, conversas, { log, progresso, cancela
   let total = 0;
   for (const c of conversas) {
     if (cancelado && cancelado()) break;
-    const pasta = `${PASTA_RAIZ}/${nomeSeguro(c.title, 'Chat')}`;
+    const pasta = pastaDaConversa(c);
     const ck = chaveDoRef(c.ref);
+    if (estaExcluido(index, pasta)) { if (log) log(`Sync: ${c.title} is excluded.`); continue; }
     let maior = c.lastId || 0, novos = 0, vistos = 0;
     if (progresso) progresso({ conversa: c.title, novos: 0, vistos: 0 });
     for await (const { msg, info } of tg.varrerMidia(c.ref, c.lastId || 0)) {
@@ -76,6 +95,7 @@ async function importarConversas(tg, index, conversas, { log, progresso, cancela
       maior = Math.max(maior, msg.id);
       if (!info || conhecidas.has(ck + ':' + msg.id)) continue;
       const dir = `${pasta}/${categoria(info.name, info.mime)}`;
+      if (estaExcluido(index, dir)) continue;
       index.mkdirp(dir, true);
       const p = caminhoLivre(index, `${dir}/${nomeSeguro(info.name, 'file_' + msg.id)}`);
       const mtime = (msg.date || 0) * 1000 || Date.now();
@@ -148,6 +168,32 @@ function mesclarMeta(base, local, remoto) {
   const ids = new Set([...Object.values(local?.pastas || {}), ...Object.values(remoto?.pastas || {})].filter((e) => e && e.ref).map((e) => String(e.ref.id)));
   out.pastas = {};
   for (const id of ids) { const e = porCanal.get(id); out.pastas[keyOf(e.path)] = e; }
+  // excluded folders: newest change per path wins (on: false means included again)
+  const excl = {};
+  for (const k of new Set([...Object.keys(local?.exclude || {}), ...Object.keys(remoto?.exclude || {})])) {
+    const l = local?.exclude?.[k], r = remoto?.exclude?.[k];
+    excl[k] = !l ? r : !r ? l : (l.at || 0) >= (r.at || 0) ? l : r;
+  }
+  if (Object.keys(excl).length) out.exclude = excl; else delete out.exclude;
+  // delete settings: newest wins
+  const dl = local?.deletar, dr = remoto?.deletar;
+  if (dl || dr) out.deletar = !dl ? dr : !dr ? dl : ((dl.at || 0) >= (dr.at || 0) ? dl : dr);
+  else delete out.deletar;
+  // recycle bin: union of items by id; ids cleaned (restored/purged) on either side stay removed
+  const ll = local?.lixeira, lr = remoto?.lixeira;
+  if (ll || lr) {
+    const ref = (ll && ll.ref && ll.ref.id) ? ll.ref : (lr && lr.ref && lr.ref.id) ? lr.ref : (ll?.ref || lr?.ref || null);
+    const limpos = {};
+    for (const lado of [ll?.limpos, lr?.limpos]) for (const [id, at] of Object.entries(lado || {})) limpos[id] = Math.max(limpos[id] || 0, Number(at) || 0);
+    const itens = {};
+    for (const lado of [ll?.itens, lr?.itens]) {
+      for (const [id, it] of Object.entries(lado || {})) {
+        if (!it || limpos[id]) continue;
+        if (!itens[id] || (it.deletedAt || 0) > (itens[id].deletedAt || 0)) itens[id] = it;
+      }
+    }
+    out.lixeira = { ref, itens, limpos };
+  } else delete out.lixeira;
   return out;
 }
 
@@ -185,7 +231,14 @@ function mesclarIndices(base, local, remoto) {
   else delete meta.tombstones;
   const nodes = [...out.values()];
   let igual = nodes.length === R.size && nodes.every((n) => assinatura(R.get(keyOf(n.path))) === assinatura(n));
-  if (igual) igual = JSON.stringify(meta.sync?.chats || {}) === JSON.stringify(remoto?.meta?.sync?.chats || {}) && JSON.stringify(meta.pastas || {}) === JSON.stringify(remoto?.meta?.pastas || {}) && JSON.stringify(meta.cifra || null) === JSON.stringify(remoto?.meta?.cifra || null) && JSON.stringify(meta.tombstones || {}) === JSON.stringify(remoto?.meta?.tombstones || {});
+  if (igual) {
+    const rr = remoto?.meta || {};
+    if (JSON.stringify(meta.sync?.chats || {}) !== JSON.stringify(rr.sync?.chats || {})) igual = false;
+    const limpa = (x) => (x && typeof x === 'object' && !Array.isArray(x) && !Object.keys(x).length ? null : (x || null));
+    for (const k of ['pastas', 'cifra', 'tombstones', 'exclude', 'deletar', 'lixeira']) {
+      if (JSON.stringify(limpa(meta[k])) !== JSON.stringify(limpa(rr[k]))) { igual = false; break; }
+    }
+  }
   return {
     json: { app: 'xerife-teledisco', version: 1, rev: Math.max(local?.rev || 0, remoto?.rev || 0) + (igual ? 0 : 1), nodes, meta },
     igualAoRemoto: igual,
@@ -229,4 +282,4 @@ async function reconciliarMensagensPrincipal(tg, index, log, apagarOrfas) {
   return removidos;
 }
 
-module.exports = { importarConversas, mesclarIndices, migrarCategorias, reconciliarMensagensPrincipal, categoria, nomeSeguro, chaveDoRef, chaveDaParte, PASTA_RAIZ };
+module.exports = { importarConversas, mesclarIndices, migrarCategorias, reconciliarMensagensPrincipal, categoria, nomeSeguro, chaveDoRef, chaveDaParte, PASTA_RAIZ, estaExcluido, pastaDaConversa, caminhoLivre };
