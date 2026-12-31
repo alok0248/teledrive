@@ -1,0 +1,25 @@
+{
+  "repo": "https://github.com/dimzfrantic/Tele2Drive.git",
+  "branch": "main",
+  "commit": "398d2b1af6ad614797206bf064de8a1151c23701",
+  "subject": "fix: allow voice notes in folder channels and preserve autoStart checkbox state",
+  "appVersion": "0.11.1",
+  "appBuild": "Tele2Drive Public 0.11.1 (installed)",
+  "srcDir": "src",
+  "files": [
+    "telegram.js",
+    "index-store.js",
+    "previas.js",
+    "cifra.js",
+    "webdav.js",
+    "sync.js",
+    "pastas.js"
+  ],
+  "notUsed": [
+    "mount.js"
+  ],
+  "ours": [
+    "t2d.js"
+  ],
+  "note": "engine/src/*.js in this toolkit are byte-identical copies of these files at this commit. scripts/sync-engine.ps1 re-creates that from a git checkout in repo\\ and verifies the hashes. t2d.js is the toolkit's own engine (ours; edit freely)."
+}

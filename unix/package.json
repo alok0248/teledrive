@@ -1,0 +1,12 @@
+{
+  "name": "teledrive-unix",
+  "version": "1.0.0",
+  "description": "TeleDrive S3 gateway for Linux and macOS (Telegram as storage)",
+  "private": true,
+  "license": "UNLICENSED",
+  "dependencies": {
+    "big-integer": "^1.6.52",
+    "qrcode": "^1.5.4",
+    "telegram": "^2.26.22"
+  }
+}

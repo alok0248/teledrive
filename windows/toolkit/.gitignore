@@ -1,0 +1,8 @@
+# generated / local-only - never deploy these to E:\automation\telegram_drive
+__pycache__/
+*.pyc
+logs/
+tmp/
+
+# scripts\sync-engine.ps1 clones the upstream repo here; engine\src is copied from its commit
+repo/

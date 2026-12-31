@@ -1,0 +1,11 @@
+{
+  "name": "telegram-drive-engine",
+  "version": "0.11.1",
+  "description": "Tele2Drive protocol engine - reused by the telegram_drive toolkit scripts",
+  "license": "SEE LICENSE IN ../../../docs/LICENSE-Tele2Drive.txt",
+  "private": true,
+  "dependencies": {
+    "big-integer": "^1.6.52",
+    "telegram": "^2.26.22"
+  }
+}

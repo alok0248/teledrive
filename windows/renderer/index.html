@@ -1,0 +1,396 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TeleDrive</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="topo">
+  <div class="marca">
+    <img src="../assets/icon.png" alt="">
+    <div><b>TeleDrive</b><small>Telegram as a drive</small></div>
+  </div>
+  <nav>
+    <button class="nav ativo" data-tela="unidade">Drive</button>
+    <button class="nav" data-tela="sync">Sync</button>
+    <button class="nav" data-tela="backup">Backup</button>
+    <button class="nav" data-tela="ftp">Network</button>
+    <button class="nav" data-tela="s3">S3</button>
+    <button class="nav" data-tela="opcoes">Options</button>
+    <button class="nav" data-tela="registro">Log</button>
+  </nav>
+  <div class="usuario" id="usuario"></div>
+</header>
+
+<main>
+  <!-- Shown only when GitHub has a release newer than this build (checked at most once an hour). -->
+  <div class="aviso atualizacao oculto" id="avisoAtualizacao">
+    <span id="txtAtualizacao"></span>
+    <button class="prim" id="btBaixarAtualizacao">Update now</button>
+    <button class="sec" id="btIgnorarAtualizacao">Skip this version</button>
+  </div>
+  <!-- Login: QR Code or phone -->
+  <section id="telaLogin" class="tela oculto">
+    <h1>Sign in to <span class="neon">Telegram</span></h1>
+    <p class="sub">After signing in everything is automatic: the private channel <b>TeleDrive</b> is created in your account and the drive is mounted.</p>
+    <div class="aviso beta">⚠️ <b>Beta version.</b> TeleDrive is still being tested: only use it with files you have a copy of somewhere else. Don't put your only personal or important files here for now.</div>
+    <p class="erro-inline oculto" id="semChave">This copy has no Telegram app key yet. Enter your own api_id and api_hash below to be able to sign in.</p>
+    <div class="cartao oculto" id="passoChave">
+      <h2>Telegram app key</h2>
+      <p class="dica">TeleDrive talks to Telegram with an app key registered at <b>my.telegram.org</b> → API development tools. Create one (free), then paste the two values here. They are stored on this computer only.</p>
+      <div class="linha">
+        <label>api_id<input id="apiIdLogin" inputmode="numeric" placeholder="1234567" autocomplete="off"></label>
+        <label>api_hash<input id="apiHashLogin" type="password" placeholder="32 hex characters" autocomplete="off"></label>
+      </div>
+      <p class="erro-inline oculto" id="erroChave"></p>
+      <div class="acoes"><button class="prim" id="btSalvarChaveLogin">Save and continue</button><button class="sec oculto" id="btCancelarChave">Back to sign in</button></div>
+    </div>
+    <div class="cartao oculto" id="passoReconectando">
+      <h2>Signing in to your account...</h2>
+      <p class="dica" id="dicaReconectando">Using your saved login. No need to scan again.</p>
+      <div class="barra"><i class="anda"></i></div>
+      <div class="acoes"><button class="sec" id="btOutraConta">Sign in with another account</button></div>
+    </div>
+    <div class="abas" id="abas">
+      <button class="aba ativo" data-aba="qr">QR Code</button>
+      <button class="aba" data-aba="tel">Phone</button>
+    </div>
+    <div class="cartao qrcartao" id="passoQr">
+      <div class="qrbox"><img id="qrImg" alt="Login QR Code"><div id="qrCarregando" class="qrcarr">Generating QR Code…</div></div>
+      <ol class="passos">
+        <li>Open <b>Telegram</b> on your phone.</li>
+        <li>Go to <b>Settings → Devices → Link Desktop Device</b>.</li>
+        <li>Point your camera at this QR Code.</li>
+      </ol>
+    </div>
+    <div class="cartao oculto" id="passoTel">
+      <h2>Your number</h2>
+      <label>Your Telegram number (with country code)<input id="tel" placeholder="+1 555 000 0000" inputmode="tel" autocomplete="off"></label>
+      <p class="dica" id="telPrevia"></p>
+      <div class="acoes"><button class="prim" id="btCodigo">Send code</button></div>
+    </div>
+    <div class="cartao oculto" id="passoCod">
+      <h2>Code</h2>
+      <p class="dica" id="dicaCod">Enter the code that arrived in your Telegram app.</p>
+      <label>Code<input id="cod" inputmode="numeric" maxlength="8" placeholder="12345"></label>
+      <div class="acoes"><button class="prim" id="btEntrar">Sign in</button><button class="sec" id="btVoltarTel">Back</button></div>
+    </div>
+    <div class="cartao oculto" id="passoSenha">
+      <h2>Two-step verification</h2>
+      <p class="dica">Your account has a two-step password. Enter it to finish.</p>
+      <label>Telegram cloud password<input id="senha" type="password" autocomplete="off"></label>
+      <div class="acoes"><button class="prim" id="btSenha">Confirm</button></div>
+    </div>
+    <div class="acoes oculto" id="linhaTrocarChave"><button class="sec" id="btTrocarChave">Change app key</button></div>
+  </section>
+
+  <!-- Panel -->
+  <section id="telaUnidade" class="tela oculto">
+    <div class="aviso beta">⚠️ <b>Beta version.</b> TeleDrive is still being tested: only use it with files you have a copy of somewhere else. Don't put your only personal or important files here for now.</div>
+    <div class="disco" id="disco">
+      <div class="disco-icone"><img src="../assets/icon.png" alt=""></div>
+      <div class="disco-info">
+        <h1 id="discoTitulo">TeleDrive</h1>
+        <p id="discoSub" class="sub">Unmounted</p>
+        <div class="barra"><i style="width:2%"></i></div>
+        <small id="discoUso">∞ free</small>
+      </div>
+      <div class="disco-acoes">
+        <label class="letra">Letter<select id="letra"></select></label>
+        <button class="prim" id="btMontar">Mount drive</button>
+        <button class="sec oculto" id="btAbrir">Open in Explorer</button>
+        <button class="sec oculto" id="btDesmontar">Unmount</button>
+      </div>
+    </div>
+
+    <div class="grade">
+      <div class="numero"><b id="nArq">0</b><span>files</span></div>
+      <div class="numero"><b id="nPastas">0</b><span>folders</span></div>
+      <div class="numero"><b id="nUso">0 B</b><span>on Telegram</span></div>
+      <div class="numero"><b id="nModo">—</b><span>mode</span></div>
+    </div>
+
+    <div class="cartao">
+      <h2>Transfers</h2>
+      <div class="acoes">
+        <button class="sec" id="trPauseAll">Pause all</button>
+        <button class="sec" id="trResumeAll">Upload all</button>
+      </div>
+      <p class="dica">Copy files onto the drive as usual - they upload automatically. Set "Uploads at a time" (one by one = 1) in Options.</p>
+      <p class="dica" id="filaResumo"></p>
+      <div class="lista-transf">
+        <div id="transfers" class="atividade"></div>
+        <div id="pendingUploads" class="atividade"></div>
+        <div id="atividade" class="atividade"><p class="vazio">No transfers right now.</p></div>
+      </div>
+    </div>
+    <div class="aviso oculto" id="avisoWinfsp">
+      <span>The <b>WinFsp</b> component is missing: without it the drive only accepts files up to 50 MB. It ships with TeleDrive, just install it (Windows will ask for permission).</span>
+      <button class="prim" id="btWinfsp">Install WinFsp</button>
+    </div>
+  </section>
+
+  <section id="telaSync" class="tela oculto">
+    <h1>Sync</h1>
+    <p class="sub">Brings into the drive the files you already have on Telegram, organized into folders. Nothing is re-uploaded and no extra space is used.</p>
+    <div class="cartao">
+      <h2>How it looks in the drive</h2>
+      <p class="dica caminho">TeleDrive\Telegram\<b>Chat name</b>\Photos · Videos · Music · Documents · Programs · Archives · Other</p>
+      <p class="dica">Deleting a file from that folder only removes it from the drive: the original message stays on Telegram. Stickers, GIFs, voice notes and round videos are left out.</p>
+      <div class="sync-status" id="syncStatus">Not synced yet.</div>
+      <div class="barra oculto" id="syncBarra"><i class="anda"></i></div>
+      <div class="acoes">
+        <button class="prim" id="btSincronizar">Sync now</button>
+      </div>
+      <h2>Schedule</h2>
+      <label class="chave"><input type="checkbox" id="optSyncAuto"> Sync automatically</label>
+      <div class="linha" id="agenda">
+        <label>When<select id="syncModo"><option value="intervalo">At an interval</option><option value="horario">Every day at a time</option></select></label>
+        <label id="lblIntervalo">Interval<select id="syncIntervalo">
+          <option value="5">5 minutes</option><option value="15">15 minutes</option><option value="30">30 minutes</option><option value="60">1 hour</option>
+          <option value="120">2 hours</option><option value="360">6 hours</option><option value="720">12 hours</option><option value="1440">Once a day</option>
+        </select></label>
+        <label id="lblHorario" class="oculto">Time<input type="time" id="syncHorario" value="03:00"></label>
+      </div>
+      <div class="acoes"><button class="sec" id="btSalvarAgenda">Save schedule</button></div>
+      <p class="dica" id="syncProxima"></p>
+    </div>
+    <div class="cartao">
+      <h2>Folders = private channels</h2>
+      <p class="dica">Every folder you create in the drive (outside the Telegram folder) becomes a <b>private channel</b> with the same name, and its files are stored there. And every private channel you create on Telegram, even from your phone, becomes a folder here. What you send in the channel shows up in the folder, and what you delete in the channel disappears from the folder. Renaming the folder renames the channel.</p>
+      <p class="dica">Deleting the whole folder only removes it from the drive: the channel stays on Telegram, with everything, and you can bring it back here.</p>
+      <div class="convs" id="listaPastas"><p class="vazio">No folders yet. Create a folder in the drive or a private channel on Telegram.</p></div>
+    </div>
+    <div class="cartao">
+      <h2>Chats to sync</h2>
+      <p class="dica">Pick where to bring files from (they go into the Telegram folder). Your private channels don't show up here because they already became folders.</p>
+      <div class="linha">
+        <input id="filtroConv" placeholder="Search chats..." spellcheck="false">
+        <button class="sec" id="btMarcarMeus">Only mine</button>
+        <button class="sec" id="btDesmarcar">Uncheck all</button>
+      </div>
+      <div class="convs" id="listaConv"><p class="vazio">Open this tab while signed in to load your chats.</p></div>
+      <div class="acoes"><button class="sec" id="btSalvarConv">Save selection</button></div>
+    </div>
+    <div class="cartao">
+      <h2>Other computers</h2>
+      <p class="dica">Install TeleDrive on the other computer and sign in with the <b>same account</b>. The drive shows up the same, with the same folders and files. What you change on one computer shows up on the other in about 1 minute.</p>
+      <div class="acoes"><button class="sec" id="btBuscar">Check for changes now</button></div>
+    </div>
+  </section>
+
+  <section id="telaBackup" class="tela oculto">
+    <h1>Backup</h1>
+    <p class="sub">Copy a file from this computer into the drive as a new, timestamped file. The live file stays here; the drive keeps the snapshot - handy for databases, exports and anything worth keeping off-machine.</p>
+    <div class="cartao">
+      <h2>Back up a file</h2>
+      <div class="linha">
+        <label class="largo">File<input id="bkArquivo" readonly placeholder="No file chosen"></label>
+        <button class="sec" id="bkEscolher">Choose file...</button>
+      </div>
+      <div class="linha">
+        <label class="largo">Folder in the drive<input id="bkPasta" value="/Backups"></label>
+        <label>Keep last (0 = all)<input id="bkRetain" type="number" min="0" max="999" value="10"></label>
+      </div>
+      <div class="acoes"><button class="prim" id="bkEnviar">Back up now</button></div>
+      <div class="barra oculto" id="bkBarra"><i class="anda"></i></div>
+      <p class="dica" id="bkStatus"></p>
+      <p class="dica">Databases: if the <b>sqlite3</b> tool is installed the backup is made with a consistent <b>".backup"</b>; otherwise the file is copied as-is (close the database for a clean copy).</p>
+    </div>
+    <div class="cartao">
+      <h2>Backups in this folder</h2>
+      <div class="acoes"><button class="sec" id="bkAtualizar">Refresh list</button></div>
+      <div class="convs" id="bkLista"><p class="vazio">Open this tab to load the backups.</p></div>
+    </div>
+  </section>
+
+  <section id="telaFtp" class="tela oculto">
+    <h1>Network access (FTP)</h1>
+    <p class="sub">Let other computers on the same network open this drive over FTP, using this computer's IP address, a port, a username and a password. Each account can be read/write or read-only.</p>
+    <div class="cartao">
+      <h2>FTP server</h2>
+      <div class="aviso">⚠️ Plain FTP sends the password and the files <b>unencrypted</b>. Use it only on a trusted home or office network, and never forward this port to the internet.</div>
+      <label class="chave"><input type="checkbox" id="ftpOn"> Run the FTP server</label>
+      <div class="linha">
+        <label>Port<input id="ftpPort" type="number" min="1" max="65535" value="2121"></label>
+        <label>Listen on<select id="ftpBind">
+          <option value="0.0.0.0">All network interfaces (other computers can connect)</option>
+          <option value="127.0.0.1">This computer only</option>
+        </select></label>
+      </div>
+      <p class="dica" id="ftpStatus">Stopped.</p>
+      <div class="acoes"><button class="prim" id="ftpSalvar">Save and apply</button></div>
+    </div>
+    <div class="cartao">
+      <h2>Shared local drives</h2>
+      <p class="dica">Also expose local drives of this computer over FTP, under the <b>Local</b> folder. Read-only accounts can only download; read &amp; write accounts can change files on these drives.</p>
+      <div class="aviso">⚠️ Sharing the system drive (e.g. C:) gives FTP users access to your whole computer. Share only what you need, and use strong passwords.</div>
+      <div class="convs" id="ftpDrives"><p class="vazio">Loading drives…</p></div>
+    </div>
+    <div class="cartao">
+      <h2>Addresses to connect from another computer</h2>
+      <p class="dica">Type one of these in the File Explorer address bar (or use any FTP client) and sign in with one of the users below.</p>
+      <div class="convs" id="ftpEnderecos"><p class="vazio">Turn on the FTP server to see the addresses.</p></div>
+    </div>
+    <div class="cartao">
+      <h2>Users</h2>
+      <p class="dica">Create a login for each person or device. A <b>read-only</b> user can open and download files but cannot upload, delete, rename or create folders.</p>
+      <div class="linha">
+        <label>Username<input id="ftpNovoUser" placeholder="e.g. alice" autocomplete="off" spellcheck="false"></label>
+        <label>Password<input id="ftpNovaSenha" type="password" placeholder="at least 8 characters" autocomplete="new-password"></label>
+        <label>Permission<select id="ftpNovaPerm"><option value="rw">Read &amp; write</option><option value="ro">Read-only</option></select></label>
+        <button class="prim" id="ftpAddUser">Add user</button>
+      </div>
+      <div class="convs" id="ftpUsuarios"><p class="vazio">No users yet. Add one above.</p></div>
+    </div>
+    <div class="cartao">
+      <h2>Active connections</h2>
+      <p class="dica">Devices connected to the FTP server right now (one entry per connected user and IP).</p>
+      <div class="convs" id="ftpSessoes"><p class="vazio">No one connected.</p></div>
+    </div>
+  </section>
+
+  <section id="telaS3" class="tela oculto">
+    <h1>S3 storage</h1>
+    <p class="sub">Use TeleDrive as an S3-compatible drive. Other scripts and apps (AWS CLI, boto3, rclone, ...) store and read files through this S3 endpoint; everything is saved on your Telegram drive.</p>
+    <div class="cartao">
+      <h2>S3 server</h2>
+      <label class="chave"><input type="checkbox" id="s3On"> Run the S3 server</label>
+      <div class="linha">
+        <label>Port<input id="s3Port" type="number" min="1" max="65535" value="9000"></label>
+        <label>Listen on<select id="s3Bind">
+          <option value="127.0.0.1">This computer only</option>
+          <option value="0.0.0.0">All network interfaces (other devices can connect)</option>
+        </select></label>
+      </div>
+      <div class="linha">
+        <label>Access key<input id="s3AccessKey" autocomplete="off" spellcheck="false"></label>
+        <label>Secret key<input id="s3SecretKey" autocomplete="off" spellcheck="false"></label>
+      </div>
+      <div class="acoes"><button class="sec" id="s3GerarChaves">Generate new keys</button></div>
+      <p class="dica" id="s3Status">Stopped.</p>
+      <div class="acoes"><button class="prim" id="s3Salvar">Save and apply</button></div>
+    </div>
+    <div class="cartao">
+      <h2>Connect from another app</h2>
+      <p class="dica">Use path-style / force path style. The region can be anything (for example us-east-1). Buckets are the folders at the top level of your drive; objects inside them are stored on Telegram.</p>
+      <div class="convs">
+        <div class="conv s3row"><span class="t">Endpoint</span><span class="tag" id="s3MostraUrl">Turn on the S3 server</span><button class="sec" id="s3CopiarUrl">Copy</button></div>
+        <div class="conv s3row"><span class="t">Access key</span><span class="tag" id="s3MostraAccess"></span><button class="sec" id="s3CopiarAccess">Copy</button></div>
+        <div class="conv s3row"><span class="t">Secret key</span><span class="tag" id="s3MostraSecret"></span><button class="sec" id="s3CopiarSecret">Copy</button></div>
+      </div>
+      <pre class="codigo" id="s3Exemplo"></pre>
+    </div>
+    <div class="cartao">
+      <h2>Buckets (top-level folders in the drive)</h2>
+      <div class="convs" id="s3Buckets"><p class="vazio">No folders yet. Create a folder in the drive or a bucket from the S3 client.</p></div>
+    </div>
+  </section>
+
+  <section id="telaOpcoes" class="tela oculto">
+    <h1>Options</h1>
+    <div class="cartao">
+      <label class="chave"><input type="checkbox" id="optAutoMount"> Mount the drive automatically on startup</label>
+      <label class="chave"><input type="checkbox" id="optAutoStart"> Start with Windows (minimized to the tray)</label>
+      <h2>How copies go to Telegram</h2>
+      <label class="chave opcao"><input type="radio" name="modoEnvio" value="resume"><span><b>Resume-safe upload (recommended)</b><br><small>The copy finishes fast and stays in a temporary local copy until Telegram confirms it. If the app is closed mid-upload, it continues automatically the next time it starts. Uses disk space equal to the file while uploading.</small></span></label>
+      <label class="chave opcao"><input type="radio" name="modoEnvio" value="direto"><span><b>Direct upload (no disk)</b><br><small>The file goes straight to Telegram while you copy and nothing is stored on drive C:. An interrupted copy cannot resume automatically.</small></span></label>
+      <label class="chave opcao"><input type="radio" name="modoEnvio" value="cache"><span><b>With disk cache (edit on the drive)</b><br><small>Keeps files in the cache and lets you edit them right on the drive (Word, Excel). Also resumes interrupted uploads.</small></span></label>
+      <label id="lblCache" class="oculto">Maximum upload cache size (GB)<input id="optCache" type="number" min="1" max="500"></label>
+      <label>Uploads at a time<input id="optTransfers" type="number" min="1" max="6" value="2"></label>
+      <p class="dica">How many files are uploaded in parallel when you copy several onto the drive (1 = one by one).</p>
+      <label class="chave"><input type="checkbox" id="optPlayback"> Prioritize video playback (pause uploads while a video is streaming)</label>
+      <p class="dica">While a video plays from the drive, uploads wait so playback does not stutter (best on slow networks). Uploads resume a few seconds after playback stops.</p>
+      <h2>Read cache (icons and thumbnails)</h2>
+      <p class="dica">Stores only the beginning of each file (what Windows uses for thumbnails and file information), so folders open fast. Choose how much space it may use.</p>
+      <label>Maximum size<select id="optPrevias">
+        <option value="0">Off (nothing is stored)</option><option value="256">256 MB</option><option value="512">512 MB</option><option value="1024">1 GB</option>
+        <option value="2048">2 GB</option><option value="5120">5 GB</option><option value="10240">10 GB</option>
+      </select></label>
+      <p class="dica" id="infoPrevias"></p>
+      <h2>Cache folder</h2>
+      <p class="dica">To avoid filling drive C:, put the cache on another drive (e.g. D:).</p>
+      <p class="dica caminho" id="infoPastaCache"></p>
+      <div class="acoes"><button class="sec" id="btPastaCache">Choose another folder...</button><button class="sec" id="btPastaPadrao">Use the default folder</button></div>
+      <h2>Icons and thumbnails</h2>
+      <label class="chave"><input type="checkbox" id="optMiniaturas"> Preload icons and thumbnails for the whole drive in the background</label>
+      <p class="dica">Prepares little by little, without getting in the way, the icons of programs and the thumbnails of photos, videos, PDFs, books and documents. Windows keeps all of it, so folders open with the icons ready — even after a restart. The folder you open goes first.</p>
+      <p class="dica" id="infoMiniaturas"></p>
+      <div class="acoes"><button class="prim" id="btSalvarOpc">Save</button><button class="sec" id="btLimparPrevias">Clear read cache</button></div>
+    </div>
+    <div class="cartao">
+      <h2>File encryption (optional)</h2>
+      <p class="dica">Comes turned off. When you turn it on, every file you upload is <b>encrypted here on your computer</b> (AES-256) before going to Telegram. There it stays as a scrambled file with a random name: <b>nobody can open it</b>, not even Telegram itself, nor anyone who gets into your account. It only opens through TeleDrive, with your account and your encryption password.</p>
+      <div class="aviso">If you forget that password, the encrypted files cannot be recovered by anyone. And they don't open in the Telegram app on your phone, only through TeleDrive. Files already in the drive don't change: it applies to the next uploads.</div>
+      <p class="dica" id="cifraStatus"></p>
+      <div id="cifraNova" class="oculto">
+        <div class="linha">
+          <label>Create a password (at least 6 characters)<input type="password" id="cifraSenha1" autocomplete="new-password"></label>
+          <label>Repeat the password<input type="password" id="cifraSenha2" autocomplete="new-password"></label>
+        </div>
+        <div class="acoes"><button class="prim" id="btCifraLigar">Turn on encryption</button></div>
+      </div>
+      <div id="cifraDesbloq" class="oculto">
+        <div class="linha"><label>Encryption password<input type="password" id="cifraSenhaDesbloq" autocomplete="off"></label></div>
+        <div class="acoes"><button class="prim" id="btCifraDesbloq">Unlock on this computer</button></div>
+      </div>
+      <div id="cifraAtiva" class="oculto">
+        <label class="chave"><input type="checkbox" id="optCifrar"> Encrypt the next uploaded files</label>
+        <details>
+          <summary>Change password</summary>
+          <div class="linha">
+            <label>Current password<input type="password" id="cifraAtual" autocomplete="off"></label>
+            <label>New password<input type="password" id="cifraNova1" autocomplete="new-password"></label>
+            <label>Repeat the new one<input type="password" id="cifraNova2" autocomplete="new-password"></label>
+          </div>
+          <div class="acoes"><button class="sec" id="btCifraTrocar">Change password</button></div>
+        </details>
+      </div>
+    </div>
+    <div class="cartao">
+      <h2>Telegram app key</h2>
+      <p class="dica" id="chaveIntro">TeleDrive talks to Telegram with an app key (api_id and api_hash) registered at my.telegram.org.</p>
+      <p class="dica" id="chaveStatus"></p>
+      <details class="avancado" id="chaveDetalhes">
+        <summary>Use my own api_id and api_hash</summary>
+        <div class="linha">
+          <label>api_id<input id="apiId" inputmode="numeric" placeholder="1234567" autocomplete="off"></label>
+          <label>api_hash<input id="apiHash" type="password" placeholder="32 hex characters" autocomplete="off"></label>
+        </div>
+        <p class="dica">Get them at my.telegram.org → API development tools. Keep api_hash private: it is never shown again after saving. Changing the key signs you out.</p>
+        <div class="acoes">
+          <button class="prim" id="btSalvarChave">Save key</button>
+          <button class="sec" id="btLimparChave">Use the built-in key</button>
+        </div>
+      </details>
+    </div>
+    <div class="cartao">
+      <h2>Account and data</h2>
+      <p class="dica">Files are stored in the private channel <b id="nomeCanal">TeleDrive</b>. The index (names and folders) is also saved in the channel, pinned.</p>
+      <div class="acoes">
+        <button class="sec" id="btBackup">Save index to Telegram now</button>
+        <button class="sec" id="btDados">Open data folder</button>
+        <button class="sec" id="btChecarAtualizacao">Check for updates</button>
+        <button class="perigo" id="btSair">Sign out</button>
+      </div>
+    </div>
+  </section>
+
+  <section id="telaRegistro" class="tela oculto">
+    <h1>Log</h1>
+    <pre id="log" class="log"></pre>
+  </section>
+
+  <div id="toast" class="toast oculto"></div>
+</main>
+
+<footer class="rodape">
+  <span>By <b>headhuntrr</b> · Based on dimzfrantic → Xerife TeleDisco</span>
+  <span id="versaoApp">v1.0.000</span>
+</footer>
+<script type="module" src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,8 @@
+﻿{
+    "copiedAt":  "2026-12-13T17:08:43",
+    "source":  "C:\\Program Files\\Tele2Drive Public\\resources\\vendor\\rclone.exe",
+    "version":  "1.76.0",
+    "sha256":  "ACD80683E23151E93BBE0D6FFA74D26E542EC510332F630BEECB9944F8D1A623",
+    "sizeBytes":  85647872,
+    "note":  "toolkit-owned rclone; lets the drive be mounted after the app is uninstalled"
+}

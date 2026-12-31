@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="AppTheme" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:colorPrimary">#2aabee</item>
+        <item name="android:colorPrimaryDark">#1d8bc4</item>
+        <item name="android:colorAccent">#2aabee</item>
+        <item name="android:statusBarColor">#1d8bc4</item>
+        <item name="android:windowBackground">#f2f5f9</item>
+    </style>
+
+    <style name="AppTheme.Dark" parent="android:Theme.Material.NoActionBar">
+        <item name="android:colorPrimary">#2aabee</item>
+        <item name="android:colorPrimaryDark">#0e1418</item>
+        <item name="android:colorAccent">#5cc0ee</item>
+        <item name="android:statusBarColor">#12191f</item>
+        <item name="android:windowBackground">#0e1418</item>
+    </style>
+</resources>
