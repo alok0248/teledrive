@@ -1080,19 +1080,28 @@ class Engine {
   /** Junta o índice que outro computador salvou no canal com o deste computador. */
   _aplicarRemoto(remoto) {
     if (this.config.lastBackupMsgId && remoto.msgId <= this.config.lastBackupMsgId) return;
-    const prevParts = [];
-    for (const n of this.index.nodes.values()) {
-      if (n.type === 'file') for (const pt of n.parts || []) if (!pt.chat || pt.dono) prevParts.push(pt);
+    const base = this._lerBase();
+    const revRem = Number(remoto.data && remoto.data.rev) || 0;
+    const revBase = Number(base && base.rev) || 0;
+    if (base && revRem > 0 && revRem <= revBase) {
+      // An outdated snapshot from another device (for example a client that kept an old index in
+      // memory). Merging it would treat everything added since as deleted here.
+      this.config.lastBackupMsgId = Math.max(Number(this.config.lastBackupMsgId) || 0, remoto.msgId);
+      this.saveConfig(this.config);
+      this.log(`Ignored an older index from another device (rev ${revRem} <= rev ${revBase}).`);
+      this._emit();
+      return;
     }
-    const { json, igualAoRemoto } = mesclarIndices(this._lerBase(), this.index.toJSON(), remoto.data);
+    const { json, igualAoRemoto } = mesclarIndices(base, this.index.toJSON(), remoto.data);
     const antes = this.index.stats().files;
+    // Merge only changes the drive index. Messages on Telegram are never deleted here: they belong
+    // to the files and may still be needed to read them.
     this.index.fromJSON(json);
     this.index.saveNow();
     this._gravarBase(remoto.data);
     this.config.lastBackupMsgId = remoto.msgId;
     this.saveConfig(this.config);
     if (!igualAoRemoto) this.index.changed(); // envia a versão juntada
-    if (prevParts.length) this.apagarOrfas(prevParts).catch(() => {});
     this._carregarChave();
     const depois = this.index.stats().files;
     this.log(`Changes from another computer applied (${depois - antes >= 0 ? '+' : ''}${depois - antes} files).`);

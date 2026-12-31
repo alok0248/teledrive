@@ -373,6 +373,7 @@ public class TgApi {
         if (msgs == null) return null;
         TlSchema.TlObj best = null;
         long bestId = -1;
+        long bestRev = -1;
         for (Object o : msgs) {
             if (!(o instanceof TlSchema.TlObj)) continue;
             TlSchema.TlObj m = (TlSchema.TlObj) o;
@@ -381,12 +382,28 @@ public class TgApi {
             if (doc == null) continue;
             if (!INDEX_FILE_NAME.equals(filenameOf(doc))) continue;
             long id = m.num("id", 0);
-            if (id > bestId) {
+            // The caption carries "#teledisco-v1 index rev N". An older snapshot uploaded by a
+            // device with an outdated index has a bigger message id but a lower revision.
+            long rev = indexRevOf(m);
+            if (rev > bestRev || (rev == bestRev && id > bestId)) {
+                bestRev = rev;
                 bestId = id;
                 best = m;
             }
         }
         return best;
+    }
+
+    private static long indexRevOf(TlSchema.TlObj m) {
+        try {
+            String txt = m.str("message");
+            if (txt == null) txt = m.str("text");
+            if (txt == null) return -1;
+            java.util.regex.Matcher mt = java.util.regex.Pattern.compile("index rev (\\d+)", java.util.regex.Pattern.CASE_INSENSITIVE).matcher(txt);
+            return mt.find() ? Long.parseLong(mt.group(1)) : -1;
+        } catch (Exception e) {
+            return -1;
+        }
     }
 
     private static TlSchema.TlObj docOf(TlSchema.TlObj m) {

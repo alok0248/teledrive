@@ -52,7 +52,7 @@ class TelegramStorage {
       connectionRetries: 10,
       autoReconnect: true,
       deviceModel: 'TeleDrive',
-      appVersion: '1.0.003',
+      appVersion: '1.0.004',
       systemVersion: 'Windows',
     });
     this.client.setLogLevel('error');
@@ -744,18 +744,24 @@ class TelegramStorage {
 
   /** Procura o backup de índice mais recente no canal. Se for o mesmo ou mais antigo que 'conhecido', não baixa. */
   async findLatestIndex(conhecido) {
+    const rev = (m) => { const mm = /index rev (\d+)/i.exec((m && m.message) || ''); return mm ? Number(mm[1]) : 0; };
+    // Highest index revision wins (caption carries "index rev N"); an older snapshot uploaded by
+    // another device gets a newer message id but a lower revision and must not replace the item.
     const achar = (msgs) => {
       let best = null;
       for (const m of msgs || []) {
         const name = m.media?.document?.attributes?.find((a) => a.fileName)?.fileName;
         if (name !== INDEX_FILE_NAME) continue;
-        if (!best || m.id > best.id) best = m;
+        if (!best) { best = m; continue; }
+        const rb = rev(best), rm = rev(m);
+        if (rm > rb || (rm === rb && m.id > best.id)) best = m;
       }
       return best;
     };
     // Read recent channel timeline first (avoids Telegram server-side search indexing lag after upload)
-    let best = achar(await this.client.getMessages(this.peer, { limit: 30 }));
-    if (!best) best = achar(await this.client.getMessages(this.peer, { limit: 30, search: INDEX_FILE_NAME }));
+    const recentes = await this.client.getMessages(this.peer, { limit: 60 });
+    const buscados = await this.client.getMessages(this.peer, { limit: 60, search: INDEX_FILE_NAME }).catch(() => []);
+    const best = achar([...(buscados || []), ...(recentes || [])]);
     if (!best) return null;
     if (conhecido && best.id <= conhecido) return { msgId: best.id, igual: true };
     const buf = await this.client.downloadMedia(best, {});
@@ -821,7 +827,7 @@ async function validarChave(apiId, apiHash) {
   if (!Number.isInteger(id) || id <= 0) throw new Error('api_id must be a number.');
   if (!/^[0-9a-f]{32}$/.test(hash)) throw new Error('api_hash must be 32 hexadecimal characters (0-9, a-f).');
   const c = new TelegramClient(new StringSession(''), id, hash, {
-    connectionRetries: 1, autoReconnect: false, deviceModel: 'TeleDrive', appVersion: '1.0.003', systemVersion: 'Windows',
+    connectionRetries: 1, autoReconnect: false, deviceModel: 'TeleDrive', appVersion: '1.0.004', systemVersion: 'Windows',
   });
   c.setLogLevel('error');
   try {
