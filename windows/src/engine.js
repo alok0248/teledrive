@@ -1148,7 +1148,9 @@ class Engine {
   /** Quando será a próxima sincronização automática (ms), ou null se desligada. */
   _proximaSync() {
     if (this.config.syncAuto === false) return null;
-    const ultimo = this._ultimaAuto || this.index.meta.sync?.ultimo || 0;
+    // Base the next run on when the last one finished (not when it started): a long sync never
+    // makes the next one fire immediately, so the drive does not look like it syncs all the time.
+    const ultimo = Math.max(Number(this.index.meta.sync?.ultimo) || 0, Number(this._syncFim) || 0);
     if (this.config.syncModo === 'horario') {
       const [h, m] = String(this.config.syncHorario || '03:00').split(':').map(Number);
       const hoje = new Date(); hoje.setHours(h || 0, m || 0, 0, 0);
@@ -1183,8 +1185,10 @@ class Engine {
     if (this._sync) return this._sync;
     this._sync = (async () => {
       try {
+        this._syncProg = { conversa: 'checking folders and channels', vistos: 0, novos: 0 };
+        this._emit();
         await this.buscarMudancas().catch((e) => this.log('Could not check for changes:', e.message));
-        await this.cicloPastas(true).catch((e) => this.log('Folders:', e.errorMessage || e.message));
+        await this.cicloPastas(false).catch((e) => this.log('Folders:', e.errorMessage || e.message));
         const chats = Object.values(this.index.meta.sync?.chats || {}).filter((c) => c.on);
         if (!chats.length) { this.index.meta.sync = this.index.meta.sync || {}; this.index.meta.sync.ultimo = Date.now(); this.index.changed(); return 0; }
         this.log(`Syncing ${chats.length} chat(s)...`);
@@ -1201,7 +1205,7 @@ class Engine {
       } catch (e) {
         this.log('Sync failed:', e.errorMessage || e.message);
         throw e;
-      } finally { this._sync = null; this._syncProg = null; this._emit(); }
+      } finally { this._syncFim = Date.now(); this._sync = null; this._syncProg = null; this._emit(); }
     })();
     return this._sync;
   }
@@ -1215,7 +1219,6 @@ class Engine {
     const auto = () => {
       const prox = this._proximaSync();
       if (prox === null || Date.now() < prox || this._sync || !this._syncInfo().marcadas) return;
-      this._ultimaAuto = Date.now();
       this.sincronizar().catch(() => {});
     };
     this._tSync = setInterval(auto, 30 * 1000);
@@ -1239,7 +1242,9 @@ class Engine {
       await this.pastas.detectar();
       this.pastas.repararPartes();
       await this.pastas.importar();
-      const deviaReconciliar = completo || !this._ultimaReconciliacao || (Date.now() - this._ultimaReconciliacao >= 5 * 60 * 1000);
+      // Checking every file against Telegram is expensive on big drives: do it every 30 minutes,
+      // not on every sync/2-minute folder cycle (that kept the sync status busy almost nonstop).
+      const deviaReconciliar = completo || !this._ultimaReconciliacao || (Date.now() - this._ultimaReconciliacao >= 30 * 60 * 1000);
       if (deviaReconciliar) {
         this._ultimaReconciliacao = Date.now();
         await this.pastas.verificarApagados();
@@ -1309,7 +1314,7 @@ class Engine {
   }
 
   /** Libera espaço: caches antigos do rclone e arquivos temporários de versões anteriores. */
-  async _limparDisco(emUso) {
+  async _limpiarDisco(emUso) {
     try {
       // no modo com cache, a pasta da montagem atual é a mais nova: mantém só ela
       let manter = null;

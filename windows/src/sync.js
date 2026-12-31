@@ -203,9 +203,19 @@ async function reconciliarMensagensPrincipal(tg, index, log, apagarOrfas) {
   }
   if (!itens.length) return 0;
   const sumiram = new Set();
-  for (let a = 0; a < itens.length; a += 100) {
-    const lote = itens.slice(a, a + 100);
-    const existe = await tg.mensagensExistem(null, lote.map((x) => x.id));
+  const lotes = [];
+  for (let a = 0; a < itens.length; a += 100) lotes.push(itens.slice(a, a + 100));
+  const resultados = new Array(lotes.length);
+  let prox = 0;
+  const worker = async () => {
+    while (prox < lotes.length) {
+      const i = prox++;
+      resultados[i] = await tg.mensagensExistem(null, lotes[i].map((x) => x.id));
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(4, lotes.length) }, worker));
+  for (let li = 0; li < lotes.length; li++) {
+    const lote = lotes[li], existe = resultados[li] || [];
     lote.forEach((x, j) => { if (!existe[j]) sumiram.add(x.path); });
   }
   let removidos = 0;
