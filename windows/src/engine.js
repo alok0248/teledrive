@@ -1105,6 +1105,13 @@ class Engine {
     return r;
   }
 
+  /** Folder-channel work has its own queue so a slow folder check never delays chat sync/backup. */
+  _serialPastas(fn) {
+    const r = (this._filaPastas || Promise.resolve()).then(fn, fn);
+    this._filaPastas = r.catch(() => {});
+    return r;
+  }
+
   /** Procura no canal um índice mais novo salvo por outro computador. */
   buscarMudancas() {
     return this._serial(async () => {
@@ -1185,10 +1192,7 @@ class Engine {
     if (this._sync) return this._sync;
     this._sync = (async () => {
       try {
-        this._syncProg = { conversa: 'checking folders and channels', vistos: 0, novos: 0 };
-        this._emit();
         await this.buscarMudancas().catch((e) => this.log('Could not check for changes:', e.message));
-        await this.cicloPastas(false).catch((e) => this.log('Folders:', e.errorMessage || e.message));
         const chats = Object.values(this.index.meta.sync?.chats || {}).filter((c) => c.on);
         if (!chats.length) { this.index.meta.sync = this.index.meta.sync || {}; this.index.meta.sync.ultimo = Date.now(); this.index.changed(); return 0; }
         this.log(`Syncing ${chats.length} chat(s)...`);
@@ -1201,6 +1205,9 @@ class Engine {
         this.index.meta.sync.ultimo = Date.now();
         this.index.changed();
         this.log(`Sync finished: ${n} new file(s) in the drive (Telegram folder).`);
+        // Folder channels (private channels) are refreshed in the background: they are not part of
+        // the visible chat sync and must never keep the "Syncing..." status running for minutes.
+        this.cicloPastas(false).catch((e) => this.log('Folders:', e.errorMessage || e.message));
         return n;
       } catch (e) {
         this.log('Sync failed:', e.errorMessage || e.message);
@@ -1226,11 +1233,18 @@ class Engine {
     const pastas = () => { if (!this._sync) this.cicloPastas(false).catch((e) => this.log('Folders:', e.errorMessage || e.message)); };
     this._tPastas = setInterval(pastas, 2 * 60 * 1000);
     this._tPastas1 = setTimeout(pastas, 10 * 1000);
+    // Checking every file against Telegram is slow on big drives: run it in the background
+    // (own timer, outside the folder/sync queue), never as part of the visible Sync status.
+    this._tReconcil = setInterval(() => { this.reconciliarApagados().catch(() => {}); }, 30 * 60 * 1000);
+    this._tReconcil1 = setTimeout(() => { this.reconciliarApagados().catch(() => {}); }, 5 * 60 * 1000);
   }
 
   /** Pastas = canais: cria canais de pastas novas, detecta canais novos, traz o que chegou nos canais. */
   cicloPastas(completo) {
-    return this._serial(async () => {
+    if (this._pastasRodando) return Promise.resolve();
+    this._pastasRodando = true;
+    const t0 = Date.now();
+    return this._serialPastas(async () => {
       if (!this.tg || !this.tg.peer) return;
       const meta = this.index.meta;
       if (!meta.pastasMigradas) { // versões antigas: as pastas que já existiam também ganham canal
@@ -1242,16 +1256,28 @@ class Engine {
       await this.pastas.detectar();
       this.pastas.repararPartes();
       await this.pastas.importar();
-      // Checking every file against Telegram is expensive on big drives: do it every 30 minutes,
-      // not on every sync/2-minute folder cycle (that kept the sync status busy almost nonstop).
-      const deviaReconciliar = completo || !this._ultimaReconciliacao || (Date.now() - this._ultimaReconciliacao >= 30 * 60 * 1000);
-      if (deviaReconciliar) {
-        this._ultimaReconciliacao = Date.now();
-        await this.pastas.verificarApagados();
-        await reconciliarMensagensPrincipal(this.tg, this.index, this.log, (p) => this.apagarOrfas(p));
-      }
+      const seg = Math.round((Date.now() - t0) / 1000);
+      if (seg >= 10) this.log(`Folder check took ${seg} s.`);
       this._emit();
-    });
+    }).finally(() => { this._pastasRodando = false; });
+  }
+
+  /** Slow background check: removes files deleted on Telegram from folder/main channels. */
+  async reconciliarApagados() {
+    if (this._reconciliando || !this.tg || !this.tg.peer) return;
+    this._reconciliando = true;
+    const t0 = Date.now();
+    try {
+      await this.pastas.verificarApagados();
+      await reconciliarMensagensPrincipal(this.tg, this.index, this.log, (p) => this.apagarOrfas(p));
+      const seg = Math.round((Date.now() - t0) / 1000);
+      if (seg >= 20) this.log(`Deleted-files check took ${seg} s.`);
+    } catch (e) {
+      this.log('Deleted-files check failed:', e.errorMessage || e.message);
+    } finally {
+      this._reconciliando = false;
+      this._emit();
+    }
   }
 
   esquecerPasta(chave) {
@@ -1273,6 +1299,7 @@ class Engine {
   _pararTimers() {
     this._parando = true;
     clearInterval(this._tBusca); clearInterval(this._tSync); clearTimeout(this._tSync1); clearInterval(this._tPastas); clearTimeout(this._tPastas1);
+    clearInterval(this._tReconcil); clearTimeout(this._tReconcil1);
   }
 
   async _startServer() {
