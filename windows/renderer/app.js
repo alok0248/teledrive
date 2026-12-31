@@ -656,7 +656,8 @@ function renderSync(sy) {
   const st = $('syncStatus');
   if (sy.rodando) {
     const p = sy.progresso;
-    st.textContent = p ? `Syncing "${p.conversa}"... ${p.vistos} checked, ${p.novos} new` : 'Syncing...';
+    if (sy.recuperando) st.textContent = p ? `Scanning Telegram "${p.conversa}"... ${p.vistos} checked, ${p.novos} new` : 'Scanning Telegram for missing files...';
+    else st.textContent = p ? `Syncing "${p.conversa}"... ${p.vistos} checked, ${p.novos} new` : 'Syncing...';
   } else if (sy.ultimo) st.textContent = `Last sync: ${quando(sy.ultimo)} · ${sy.marcadas} chat(s) selected`;
   else st.textContent = sy.marcadas ? `${sy.marcadas} chat(s) selected. Click Sync now.` : 'Not synced yet. Select the chats below and click Sync now.';
   $('syncBarra').classList.toggle('oculto', !sy.rodando);
@@ -871,6 +872,12 @@ $('btSincronizar').onclick = async () => {
   if (conversas && !(await chamar($('btSincronizar'), 'salvarSync', { conversas: escolha() }))) return;
   if (conversas && !conversas.some((c) => c.on)) return toast('Select at least one chat.', true);
   if (await chamar($('btSincronizar'), 'sincronizar')) toast('Syncing... the files show up in the Telegram folder of the drive.');
+};
+$('btRecuperarTudo').onclick = async () => {
+  if (!confirm('Scan Telegram and bring every missing file into the drive? This can take a few minutes.')) return;
+  toast('Deep scan started...');
+  const n = await chamar($('btRecuperarTudo'), 'recuperarTudo');
+  if (n !== null && n !== undefined) { toast(`Deep scan finished: ${n} file(s) added.`); if (conversas) carregarConversas(); }
 };
 $('btBuscar').onclick = async () => {
   const r = await chamar($('btBuscar'), 'buscarMudancas');

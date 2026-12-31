@@ -310,7 +310,7 @@ class Pastas {
   }
 
   /** Traz para as pastas o que foi enviado direto nos canais (pelo celular, por exemplo). */
-  async importar() {
+  async importar({ recomecar } = {}) {
     const conhecidas = new Set();
     for (const n of this.index.nodes.values()) if (n.type === 'file') for (const pt of n.parts || []) conhecidas.add(tag(pt));
     let total = 0;
@@ -320,7 +320,7 @@ class Pastas {
       const ck = 'c' + e.ref.id;
       let maior = e.lastId || 0, novos = 0, menorAdiado = Infinity;
       const partes = new Map(); // original path -> [{ indice, totalPartes, msg, info, mtime }]
-      for await (const { msg, info } of this.tg.varrerCanal(e.ref, e.lastId || 0)) {
+      for await (const { msg, info } of this.tg.varrerCanal(e.ref, recomecar ? 0 : (e.lastId || 0))) {
         maior = Math.max(maior, msg.id);
         if (!info || conhecidas.has(ck + ':' + msg.id)) continue;
         const legenda = String(msg.message || '');
@@ -376,6 +376,7 @@ class Pastas {
         const mtime = Math.max(...ts.map((x) => x.mtime));
         const tombAt = this.index.meta.tombstones?.[keyOf(dest)] || 0;
         if (tombAt >= mtime) { ts.forEach((x) => conhecidas.add(ck + ':' + x.msg.id)); continue; }
+        if (this.index.get(dest)) { ts.forEach((x) => conhecidas.add(ck + ':' + x.msg.id)); continue; }
         const dir = parentOf(dest);
         const dn = this.index.get(dir);
         if (dn && dn.type !== 'dir') continue;

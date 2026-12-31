@@ -10,7 +10,7 @@ const { DriveServer } = require('./webdav');
 const { Mounter, winfspInstalled, freeLetters, limparCacheAntigo } = require('./mount');
 const { lerChaveEmbutida } = require('./chave-api');
 const QRCode = require('qrcode');
-const { importarConversas, mesclarIndices, migrarCategorias, reconciliarMensagensPrincipal, PASTA_RAIZ, estaExcluido, pastaDaConversa, caminhoLivre } = require('./sync');
+const { importarConversas, mesclarIndices, migrarCategorias, reconciliarMensagensPrincipal, recuperarCanalPrincipal, PASTA_RAIZ, estaExcluido, pastaDaConversa, caminhoLivre } = require('./sync');
 const { Pastas } = require('./pastas');
 const { Miniaturas } = require('./miniaturas');
 const cifra = require('./cifra');
@@ -1138,7 +1138,8 @@ class Engine {
     const sy = this.index.meta.sync || {};
     const chats = Object.values(sy.chats || {});
     return {
-      rodando: !!this._sync, progresso: this._syncProg || null, ultimo: sy.ultimo || null,
+      rodando: !!this._sync || !!this._recuperando, progresso: this._syncProg || this._recupProg || null, ultimo: sy.ultimo || null,
+      recuperando: !!this._recuperando,
       marcadas: chats.filter((c) => c.on && !estaExcluido(this.index, pastaDaConversa(c))).length, auto: this.config.syncAuto !== false, ultimaBusca: this._ultimaBusca || null,
       modo: this.config.syncModo === 'horario' ? 'horario' : 'intervalo', intervaloMin: this._intervaloSync(), horario: this.config.syncHorario || '03:00',
       proxima: this._proximaSync(),
@@ -1475,6 +1476,41 @@ class Engine {
     if (auto !== undefined) { this.config.syncAuto = !!auto; this.saveConfig(this.config); }
     this.index.changed();
     return this._syncInfo();
+  }
+
+  /**
+   * Deep scan: brings into the drive every file still stored on Telegram that is missing from the
+   * index — folder channels (all messages, not only after the saved cursor), files left in the
+   * main channel and new media in every saved chat (even unchecked ones). Nothing is re-uploaded.
+   */
+  async recuperarTudo() {
+    if (!this.tg || !this.tg.peer) throw new Error('Sign in to Telegram first.');
+    if (this._recuperando || this._sync) return 0;
+    this._recuperando = true;
+    try {
+      await this.buscarMudancas().catch(() => {});
+      this.log('Deep scan of Telegram started...');
+      this._emit();
+      const nPastas = await this.pastas.importar({ recomecar: true });
+      const nMain = await recuperarCanalPrincipal(this.tg, this.index, this.log);
+      const chats = Object.values(this.index.meta.sync?.chats || {});
+      const nChats = await importarConversas(this.tg, this.index, chats, {
+        log: this.log,
+        progresso: (pr) => { this._recupProg = pr; this._emit(); },
+        cancelado: () => this._parando,
+      });
+      this.index.changed();
+      this.index.saveNow();
+      const total = nPastas + nMain + nChats;
+      this.log(`Deep scan finished: ${total} file(s) added (${nPastas} folder channel, ${nMain} main channel, ${nChats} chats).`);
+      this.cicloPastas(false).catch(() => {});
+      return total;
+    } catch (e) {
+      this.log('Deep scan failed:', e.errorMessage || e.message);
+      throw e;
+    } finally {
+      this._recuperando = false; this._recupProg = null; this._emit();
+    }
   }
 
   /** Traz para a unidade os arquivos novos das conversas marcadas. */

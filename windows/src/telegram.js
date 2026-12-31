@@ -52,7 +52,7 @@ class TelegramStorage {
       connectionRetries: 10,
       autoReconnect: true,
       deviceModel: 'TeleDrive',
-      appVersion: '1.0.005',
+      appVersion: '1.0.006',
       systemVersion: 'Windows',
     });
     this.client.setLogLevel('error');
@@ -718,6 +718,19 @@ class TelegramStorage {
     return lista;
   }
 
+  /** All media messages of the main drive channel (index backups excluded), newest first. */
+  async *varrerPrincipal() {
+    for await (const msg of this.client.iterMessages(this.peer, { limit: 10000, waitTime: 1 })) {
+      if (!msg || !msg.media) continue;
+      const doc = msg.media.document;
+      if (doc && doc.attributes) {
+        const f = doc.attributes.find((a) => a instanceof Api.DocumentAttributeFilename);
+        if (f && f.fileName === INDEX_FILE_NAME) continue;
+      }
+      yield msg;
+    }
+  }
+
   /** Percorre fotos, vídeos, arquivos e músicas de uma conversa com id > minId. Gera {msg, info}. */
   async *varrerMidia(ref, minId) {
     const peer = ref.type === 'self' ? 'me' : this._peerDe(ref);
@@ -827,7 +840,7 @@ async function validarChave(apiId, apiHash) {
   if (!Number.isInteger(id) || id <= 0) throw new Error('api_id must be a number.');
   if (!/^[0-9a-f]{32}$/.test(hash)) throw new Error('api_hash must be 32 hexadecimal characters (0-9, a-f).');
   const c = new TelegramClient(new StringSession(''), id, hash, {
-    connectionRetries: 1, autoReconnect: false, deviceModel: 'TeleDrive', appVersion: '1.0.005', systemVersion: 'Windows',
+    connectionRetries: 1, autoReconnect: false, deviceModel: 'TeleDrive', appVersion: '1.0.006', systemVersion: 'Windows',
   });
   c.setLogLevel('error');
   try {

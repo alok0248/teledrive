@@ -5,7 +5,8 @@
 //     para a mensagem original. Apagar na unidade NÃO apaga a mensagem original.
 //  2) mescla o índice entre computadores (merge de 3 vias: base, local, remoto).
 const path = require('path');
-const { keyOf } = require('./index-store');
+const { norm, keyOf, parentOf } = require('./index-store');
+const { infoMidia } = require('./telegram');
 
 const PASTA_RAIZ = '/Telegram';
 
@@ -293,4 +294,82 @@ async function reconciliarMensagensPrincipal(tg, index, log, apagarOrfas) {
   return removidos;
 }
 
-module.exports = { importarConversas, mesclarIndices, migrarCategorias, reconciliarMensagensPrincipal, categoria, nomeSeguro, chaveDoRef, chaveDaParte, PASTA_RAIZ, estaExcluido, pastaDaConversa, caminhoLivre };
+/**
+ * Finds media messages in the main drive channel that are not referenced by any file in the index
+ * and adds them back to the drive. Files uploaded by the drive carry the original path in the
+ * caption ("📁 /path"); split uploads ("(part i/n)") are rebuilt only when every part is present.
+ */
+async function recuperarCanalPrincipal(tg, index, log) {
+  if (!tg || !tg.peer || typeof tg.varrerPrincipal !== 'function') return 0;
+  const principalId = tg.peer.channelId ? String(tg.peer.channelId) : null;
+  const usados = index.usedTags();
+  const usadoMain = (id) => usados.has('tdc:' + id) || (principalId && usados.has('c' + principalId + ':' + id));
+  const RE_PARTE = /^📁\s*(.*?)\s*\((?:part|parte)\s+(\d+)(?:\s*\/\s*(\d+))?\)\s*$/i;
+  const singles = [];
+  const partes = new Map(); // path -> [{ indice, totalPartes, msg, size, mtime }]
+  const soltos = [];
+  for await (const msg of tg.varrerPrincipal()) {
+    if (!msg || usadoMain(msg.id)) continue;
+    const info = infoMidia(msg, { incluirCurtos: true });
+    if (!info) continue;
+    const legenda = String(msg.message || '');
+    const mtime = (msg.date || 0) * 1000 || Date.now();
+    if (legenda.startsWith('📁 ')) {
+      const mp = RE_PARTE.exec(legenda);
+      if (mp) {
+        const orig = norm(mp[1].trim());
+        if (!orig || orig === '/') continue;
+        if (!partes.has(orig)) partes.set(orig, []);
+        partes.get(orig).push({ indice: Number(mp[2]), totalPartes: Number(mp[3] || 0), msg, size: info.size, mtime, thumb: info.thumb });
+        continue;
+      }
+      const orig = norm(legenda.slice(2).trim());
+      if (orig && orig !== '/') { singles.push({ path: orig, msg, info, mtime }); continue; }
+    }
+    soltos.push({ msg, info, mtime });
+  }
+  let total = 0;
+  const colocar = (destino, parts, size, mtime) => {
+    if (!destino || destino === '/') return false;
+    if (estaExcluido(index, destino) || index.get(destino)) return false;
+    const tombAt = index.meta.tombstones?.[keyOf(destino)] || 0;
+    if (tombAt >= mtime) return false;
+    const dir = parentOf(destino);
+    const dn = index.get(dir);
+    if (dn && dn.type !== 'dir') return false;
+    index.mkdirp(dir, true);
+    const p = caminhoLivre(index, destino);
+    index.putFile(p, { size, parts, mtime });
+    total++;
+    if (log) log(`Recovered from the main channel: ${p} (${(size / 1048576).toFixed(1)} MB)`);
+    return true;
+  };
+  // newest first, so a duplicate older copy does not take the original path
+  singles.sort((a, b) => b.mtime - a.mtime);
+  for (const s of singles) {
+    const parte = { msgId: s.msg.id, size: s.info.size };
+    if (s.info.thumb) parte.thumb = s.info.thumb;
+    colocar(s.path, [parte], s.info.size, s.mtime);
+  }
+  for (const [dest, lista] of partes) {
+    const totalPartes = Math.max(0, ...lista.map((x) => x.totalPartes));
+    const porIndice = new Map();
+    for (const x of lista) { const cur = porIndice.get(x.indice); if (!cur || x.mtime >= cur.mtime) porIndice.set(x.indice, x); }
+    const indices = [...porIndice.keys()].sort((a, b) => a - b);
+    const completo = totalPartes > 1 && indices.length === totalPartes && indices[0] === 1 && indices[indices.length - 1] === totalPartes;
+    if (!completo) continue;
+    const ts = indices.map((i) => porIndice.get(i));
+    const parts = ts.map((x) => { const pt = { msgId: x.msg.id, size: x.size }; if (x.thumb) pt.thumb = x.thumb; return pt; });
+    const size = parts.reduce((a, x) => a + (x.size || 0), 0);
+    colocar(dest, parts, size, Math.max(...ts.map((x) => x.mtime)));
+  }
+  soltos.sort((a, b) => a.mtime - b.mtime);
+  for (const s of soltos) {
+    const parte = { msgId: s.msg.id, size: s.info.size };
+    if (s.info.thumb) parte.thumb = s.info.thumb;
+    colocar(`/Recovered/${nomeSeguro(s.info.name, 'file_' + s.msg.id)}`, [parte], s.info.size, s.mtime);
+  }
+  return total;
+}
+
+module.exports = { importarConversas, mesclarIndices, migrarCategorias, reconciliarMensagensPrincipal, recuperarCanalPrincipal, categoria, nomeSeguro, chaveDoRef, chaveDaParte, PASTA_RAIZ, estaExcluido, pastaDaConversa, caminhoLivre };
