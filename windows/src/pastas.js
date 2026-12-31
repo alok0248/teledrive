@@ -221,11 +221,43 @@ class Pastas {
         this.log(`Folder "${e.title}" is not in the channel list but the channel still answers; keeping it.`);
         continue;
       }
-      if (this.index.get(e.path)) this.index.remove(e.path);
+      this._removerCanalApagado(e);
       delete this.mapa()[chave];
       this.index.changed();
       this.log(`The channel "${e.title}" was deleted on Telegram: removed from the folder list.`);
     }
+  }
+
+  _marcarRemovida(ref) {
+    const m = this.index.meta;
+    if (!m.pastasRemovidas || typeof m.pastasRemovidas !== 'object') m.pastasRemovidas = {};
+    m.pastasRemovidas[String(ref.id)] = Date.now();
+  }
+
+  /**
+   * A folder channel was deleted on Telegram: removes only the files backed by that channel. Files
+   * that live in the same folder but are stored in another channel (or the main channel) stay.
+   */
+  _removerCanalApagado(e) {
+    this._marcarRemovida(e.ref);
+    const alvo = keyOf(e.path);
+    const apagar = [];
+    for (const n of this.index.nodes.values()) {
+      if (n.type !== 'file') continue;
+      const k = keyOf(n.path);
+      if (k !== alvo && !k.startsWith(alvo + '/')) continue;
+      if ((n.parts || []).some((pt) => pt.chat && String(pt.chat.id) === String(e.ref.id))) apagar.push(n.path);
+    }
+    for (const p of apagar) { if (this.index.get(p)) this.index.remove(p); }
+    this._podarVazias(e.path);
+    if (apagar.length) this.log(`Channel "${e.title}" was deleted on Telegram: ${apagar.length} file(s) left ${e.path}.`);
+  }
+
+  _podarVazias(p) {
+    const node = this.index.get(p);
+    if (!node || node.type !== 'dir') return;
+    for (const c of this.index.list(p)) if (c.type === 'dir') this._podarVazias(c.path);
+    if (this.index.get(p) && this.index.list(p).length === 0) { try { this.index.remove(p); } catch { } }
   }
 
   /**
@@ -415,6 +447,7 @@ class Pastas {
     const m = this.mapa();
     const e = m[chave];
     if (!e) throw new Error('Folder not found.');
+    this._marcarRemovida(e.ref);
     if (this.index.get(e.path)) this.index.remove(e.path);
     delete m[chave];
     this.index.changed();

@@ -165,9 +165,20 @@ function mesclarMeta(base, local, remoto) {
       porCanal.set(id, !atual || (e.at || 0) >= (atual.at || 0) ? { ...e, lastId } : { ...atual, lastId });
     }
   }
+  // Channels removed on purpose (deleted on Telegram or forgotten) stay removed even when the other
+  // computer still has the old entry in its index.
+  const removidas = {};
+  for (const lado of [local?.pastasRemovidas, remoto?.pastasRemovidas]) {
+    for (const [id, at] of Object.entries(lado || {})) removidas[id] = Math.max(removidas[id] || 0, Number(at) || 0);
+  }
+  if (Object.keys(removidas).length) out.pastasRemovidas = removidas; else delete out.pastasRemovidas;
   const ids = new Set([...Object.values(local?.pastas || {}), ...Object.values(remoto?.pastas || {})].filter((e) => e && e.ref).map((e) => String(e.ref.id)));
   out.pastas = {};
-  for (const id of ids) { const e = porCanal.get(id); out.pastas[keyOf(e.path)] = e; }
+  for (const id of ids) {
+    const e = porCanal.get(id);
+    if (removidas[id] && removidas[id] >= (e.at || 0)) continue;
+    out.pastas[keyOf(e.path)] = e;
+  }
   // excluded folders: newest change per path wins (on: false means included again)
   const excl = {};
   for (const k of new Set([...Object.keys(local?.exclude || {}), ...Object.keys(remoto?.exclude || {})])) {
@@ -235,7 +246,7 @@ function mesclarIndices(base, local, remoto) {
     const rr = remoto?.meta || {};
     if (JSON.stringify(meta.sync?.chats || {}) !== JSON.stringify(rr.sync?.chats || {})) igual = false;
     const limpa = (x) => (x && typeof x === 'object' && !Array.isArray(x) && !Object.keys(x).length ? null : (x || null));
-    for (const k of ['pastas', 'cifra', 'tombstones', 'exclude', 'deletar', 'lixeira']) {
+    for (const k of ['pastas', 'pastasRemovidas', 'cifra', 'tombstones', 'exclude', 'deletar', 'lixeira']) {
       if (JSON.stringify(limpa(meta[k])) !== JSON.stringify(limpa(rr[k]))) { igual = false; break; }
     }
   }
