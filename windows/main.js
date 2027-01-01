@@ -217,8 +217,12 @@ app.whenReady().then(async () => {
     log: (line) => { console.log(line); registrar(line); },
     onState: (s) => { send('estado', s); updateTray(s); },
   });
-  // depois de qualquer login (QR, telefone ou reconexão) monta a unidade sozinho
-  engine.onLoggedIn = () => { if (config.autoMount !== false) doMount().then(() => engine.refreshLetters()).catch(() => {}); };
+  // depois de qualquer login (QR, telefone ou reconexão) monta a unidade sozinho; no primeiro
+  // acesso de uma conta nova espera a escolha da tela de configuração inicial
+  engine.onLoggedIn = () => {
+    if (engine.setupNeeded) { engine.log('First setup: choose what to sync on the drive before mounting.'); return; }
+    if (config.autoMount !== false) doMount().then(() => engine.refreshLetters()).catch(() => {});
+  };
   // Keep the FTP service up: start it now if enabled and auto-restart it if it ever stops.
   engine.iniciarFtpWatchdog();
   if (config.ftpEnabled) engine.startFtp().catch(() => {});
@@ -285,6 +289,14 @@ ipcMain.handle('abrirUnidade', wrap(() => { if (engine.mounter.letter) shell.ope
 ipcMain.handle('letras', wrap(() => engine.refreshLetters()));
 ipcMain.handle('backup', wrap(() => engine.backupNow()));
 ipcMain.handle('conversas', wrap(() => engine.listarConversas()));
+ipcMain.handle('listarSetup', wrap(() => engine.listarSetup()));
+ipcMain.handle('concluirSetup', wrap(async (o) => {
+  const r = await engine.concluirSetup(o || {});
+  if (config.autoMount !== false && !engine.mounter.letter && !engine.setupNeeded) {
+    doMount().then(() => engine.refreshLetters()).catch(() => {});
+  }
+  return r;
+}));
 ipcMain.handle('salvarSync', wrap((o) => engine.salvarSync(o)));
 ipcMain.handle('sincronizar', wrap(() => { engine.sincronizar().catch((e) => send('erro', traduz(e))); return true; }));
 ipcMain.handle('recuperarTudo', wrap(() => engine.recuperarTudo()));

@@ -10,6 +10,7 @@ app.disableHardwareAcceleration();
 
 const PROBE = `(async () => {
   const { render, checarAtualizacao } = await import('./app.js');
+  window.confirm = () => true; // the download button asks for confirmation first
   const el = (id) => document.getElementById(id);
   const vis = (id) => !el(id).classList.contains('oculto');
   const out = {};
@@ -32,12 +33,12 @@ const PROBE = `(async () => {
     skipVisible: vis('btIgnorarAtualizacao'),
   };
 
-  // 2) Download asks the main process to open the release page (no auto-download)
+  // 2) Download asks the main process to download and open the installer (after confirming)
   window.api.__limparChamadas();
   el('btBaixarAtualizacao').click();
   await new Promise((r) => setTimeout(r, 120));
   out.download = {
-    chamou: window.api.__chamadas().filter((c) => c.canal === 'abrirAtualizacao').length,
+    chamou: window.api.__chamadas().filter((c) => c.canal === 'baixarEInstalarAtualizacao').length,
   };
 
   // 3) Skip hides the banner and records the skipped version

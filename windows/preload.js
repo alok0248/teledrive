@@ -20,6 +20,8 @@ contextBridge.exposeInMainWorld('api', {
   letras: call('letras'),
   backup: call('backup'),
   conversas: call('conversas'),
+  listarSetup: call('listarSetup'),
+  concluirSetup: call('concluirSetup'),
   salvarSync: call('salvarSync'),
   sincronizar: call('sincronizar'),
   recuperarTudo: call('recuperarTudo'),

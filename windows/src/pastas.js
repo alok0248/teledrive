@@ -432,8 +432,9 @@ class Pastas {
       }
       for (const p of sumiram) {
         if (!this.index.get(p)) continue;
-        const restos = this.index.remove(p);
-        await this.e.apagarOrfas(restos.filter((pt) => !(pt.chat && String(pt.chat.id) === String(e.ref.id))));
+        // Only the index entry goes away. Messages stored in other channels are never deleted
+        // here: they may be the only copy of the file and a deep scan can bring the file back.
+        this.index.remove(p);
       }
       if (sumiram.size) this.log(`Channel "${e.title}": ${sumiram.size} file(s) deleted on Telegram left the folder.`);
     }

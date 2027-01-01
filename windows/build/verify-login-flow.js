@@ -47,12 +47,41 @@ const PROBE = `(async () => {
   };
 
   // 4) signed in: full header with Drive / Sync / Options / Log
-  render({ ...base, status: 'conectado', hasApi: true, user: { name: 'Tester' }, sync: { pastas: [] } });
+  render({ ...base, status: 'conectado', hasApi: true, user: { name: 'Tester' }, sync: { pastas: [], setupNeeded: false } });
   out.signedIn = {
     nav: !nav.classList.contains('oculto'),
     navButtons: [...document.querySelectorAll('.nav')].filter((b) => !b.classList.contains('oculto')).map((b) => b.textContent),
     driveScreen: vis('telaUnidade'),
     setupMode: el('telaLogin').classList.contains('modo-chave'),
+  };
+
+  // 4b) first sign-in of a new account: the setup screen owns the window and the nav is hidden
+  window.api.__setResposta('listarSetup', { ok: true, data: {
+    needed: true,
+    pastas: [{ key: 'c1', title: 'software', ref: { type: 'channel', id: '1', hash: 'h1' }, on: true, path: '/software' }],
+    conversas: [{ key: 'self', title: 'Saved Messages', kind: 'salvas', ref: { type: 'self' }, on: true }, { key: 'g9', title: 'Some group', kind: 'grupo', ref: { type: 'chat', id: '9' }, on: false }],
+  } });
+  render({ ...base, status: 'conectado', hasApi: true, user: { name: 'Tester' }, sync: { pastas: [], setupNeeded: true } });
+  await new Promise((r) => setTimeout(r, 150));
+  out.setupPending = {
+    navHidden: nav.classList.contains('oculto'),
+    setupScreen: vis('telaSetup'),
+    driveHidden: !vis('telaUnidade'),
+    folderRows: document.querySelectorAll('#setupPastas .conv').length,
+    chatRows: document.querySelectorAll('#setupConversas .conv').length,
+    firstFolderChecked: document.querySelector('#setupPastas .conv input').checked,
+    firstChatChecked: document.querySelector('#setupConversas .conv input').checked,
+    finishButton: vis('btConcluirSetup'),
+  };
+  // 4c) finishing the setup sends the selection and leaves the screen
+  window.api.__limparChamadas();
+  el('btConcluirSetup').click();
+  await new Promise((r) => setTimeout(r, 150));
+  const chamadaSetup = window.api.__chamadas().find((c) => c.canal === 'concluirSetup');
+  out.setupFinish = {
+    called: !!chamadaSetup,
+    pastasArgs: chamadaSetup ? chamadaSetup.args[0].pastas : null,
+    conversasArgs: chamadaSetup ? chamadaSetup.args[0].conversas.map((c) => [c.key, c.on]) : null,
   };
 
   // 5) "Change app key" from the login screen brings the form back
@@ -110,7 +139,9 @@ app.whenReady().then(async () => {
     publicFirstRun: { navHidden: true, setupMode: true, keyForm: true, qrHidden: true, tabsHidden: true, changeKeyHidden: true, loginScreen: true },
     publicWithKey: { navHidden: true, setupMode: false, keyFormHidden: true, qr: true, tabs: true, changeKey: true },
     personalFirstRun: { navHidden: true, qr: true, changeKeyHidden: true, setupMode: false },
-    signedIn: { nav: true, navButtons: ['Drive', 'Sync', 'Options', 'Log'], driveScreen: true, setupMode: false },
+    signedIn: { nav: true, navButtons: ['Drive', 'Sync', 'Backup', 'Network', 'S3', 'Options', 'Log'], driveScreen: true, setupMode: false },
+    setupPending: { navHidden: true, setupScreen: true, driveHidden: true, folderRows: 1, chatRows: 2, firstFolderChecked: true, firstChatChecked: true, finishButton: true },
+    setupFinish: { called: true, pastasArgs: [{ key: 'c1', title: 'software', ref: { type: 'channel', id: '1', hash: 'h1' }, on: true }], conversasArgs: [['self', true], ['g9', false]] },
     changeKey: { keyForm: true, qrHidden: true, cancelVisible: true, changeKeyHidden: true },
     badKey: { erroVisivel: true, erroMencionaApiId: true, formMasih: true, qrHidden: true, campoPreservado: true },
   };

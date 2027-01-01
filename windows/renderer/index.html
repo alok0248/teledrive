@@ -87,6 +87,36 @@
     <div class="acoes oculto" id="linhaTrocarChave"><button class="sec" id="btTrocarChave">Change app key</button></div>
   </section>
 
+  <!-- First setup: shown once after the first sign-in, asks what to bring from Telegram into the drive -->
+  <section id="telaSetup" class="tela oculto">
+    <h1>Welcome to <span class="neon">TeleDrive</span></h1>
+    <p class="sub">Choose what to show on the drive. Syncing only reads what is already on Telegram: nothing is moved, re-uploaded or deleted.</p>
+    <div class="cartao">
+      <h2>Folders from Telegram to keep on the drive</h2>
+      <p class="dica">Every private channel you created on Telegram becomes a folder in the drive. Uncheck the ones you don't want here: they stay on Telegram and are not synced.</p>
+      <div class="acoes">
+        <button class="sec" id="setupPastasTodas">Select all</button>
+        <button class="sec" id="setupPastasNenhuma">Uncheck all</button>
+      </div>
+      <div class="convs" id="setupPastas"><p class="vazio">Looking for your Telegram folders...</p></div>
+    </div>
+    <div class="cartao">
+      <h2>Chats to sync</h2>
+      <p class="dica">Files already in these chats show up in the drive under \Telegram\Chat name and stay on Telegram. Saved Messages and chats you created start selected.</p>
+      <div class="linha">
+        <input id="setupFiltro" placeholder="Search chats..." spellcheck="false">
+        <button class="sec" id="setupConvTodas">Select all</button>
+        <button class="sec" id="setupConvNenhuma">Uncheck all</button>
+      </div>
+      <div class="convs" id="setupConversas"><p class="vazio">Loading your chats...</p></div>
+    </div>
+    <div class="cartao">
+      <h2>Safe by default</h2>
+      <p class="dica">Deleting a file from the drive keeps the Telegram copy (change this in <b>Sync → Deleting files</b>), a folder removed from the drive keeps its channel and files on Telegram, and files already in your chats are never deleted by syncing. Everything chosen here can be changed later in <b>Sync</b>.</p>
+      <div class="acoes"><button class="prim" id="btConcluirSetup">Finish setup and start syncing</button></div>
+    </div>
+  </section>
+
   <!-- Panel -->
   <section id="telaUnidade" class="tela oculto">
     <div class="aviso beta">⚠️ <b>Beta version.</b> TeleDrive is still being tested: only use it with files you have a copy of somewhere else. Don't put your only personal or important files here for now.</div>
@@ -430,7 +460,7 @@
 
 <footer class="rodape">
   <span>By <b>headhuntrr</b> · Based on dimzfrantic → Xerife TeleDisco</span>
-  <span id="versaoApp">v1.0.007</span>
+  <span id="versaoApp">v1.0.008</span>
 </footer>
 <script type="module" src="app.js"></script>
 </body>

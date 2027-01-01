@@ -88,10 +88,10 @@ async function importarConversas(tg, index, conversas, { log, progresso, cancela
     const pasta = pastaDaConversa(c);
     const ck = chaveDoRef(c.ref);
     if (estaExcluido(index, pasta)) { if (log) log(`Sync: ${c.title} is excluded.`); continue; }
-    let maior = c.lastId || 0, novos = 0, vistos = 0;
+    let maior = c.lastId || 0, novos = 0, vistos = 0, cancelou = false;
     if (progresso) progresso({ conversa: c.title, novos: 0, vistos: 0 });
     for await (const { msg, info } of tg.varrerMidia(c.ref, c.lastId || 0)) {
-      if (cancelado && cancelado()) break;
+      if (cancelado && cancelado()) { cancelou = true; break; }
       vistos++;
       maior = Math.max(maior, msg.id);
       if (!info || conhecidas.has(ck + ':' + msg.id)) continue;
@@ -109,10 +109,14 @@ async function importarConversas(tg, index, conversas, { log, progresso, cancela
       novos++; total++;
       if (progresso && novos % 10 === 0) progresso({ conversa: c.title, novos, vistos });
     }
-    c.lastId = maior;
-    c.sinc = Date.now();
-    index.changed();
-    if (log) log(`Sync: ${c.title} -> ${novos} new file(s).`);
+    // A scan cut short (app closing / sign out) must not move the cursor: the messages that were
+    // not reached yet are older than the newest one and would be skipped forever.
+    if (!cancelou) {
+      c.lastId = maior;
+      c.sinc = Date.now();
+      index.changed();
+      if (log) log(`Sync: ${c.title} -> ${novos} new file(s).`);
+    }
   }
   return total;
 }
@@ -247,7 +251,7 @@ function mesclarIndices(base, local, remoto) {
     const rr = remoto?.meta || {};
     if (JSON.stringify(meta.sync?.chats || {}) !== JSON.stringify(rr.sync?.chats || {})) igual = false;
     const limpa = (x) => (x && typeof x === 'object' && !Array.isArray(x) && !Object.keys(x).length ? null : (x || null));
-    for (const k of ['pastas', 'pastasRemovidas', 'cifra', 'tombstones', 'exclude', 'deletar', 'lixeira']) {
+    for (const k of ['pastas', 'pastasRemovidas', 'cifra', 'tombstones', 'exclude', 'deletar', 'lixeira', 'setup']) {
       if (JSON.stringify(limpa(meta[k])) !== JSON.stringify(limpa(rr[k]))) { igual = false; break; }
     }
   }
@@ -258,7 +262,7 @@ function mesclarIndices(base, local, remoto) {
 }
 
 /** Verifica no canal principal do TeleDisco se algum arquivo teve sua mensagem apagada no Telegram. */
-async function reconciliarMensagensPrincipal(tg, index, log, apagarOrfas) {
+async function reconciliarMensagensPrincipal(tg, index, log) {
   const itens = [];
   for (const n of index.nodes.values()) {
     if (n.type !== 'file') continue;
@@ -286,9 +290,10 @@ async function reconciliarMensagensPrincipal(tg, index, log, apagarOrfas) {
   let removidos = 0;
   for (const p of sumiram) {
     if (!index.get(p)) continue;
-    const restos = index.remove(p);
+    // Only the index entry is removed: no other Telegram message is deleted here, so a file whose
+    // message looks gone can always be recovered by a deep scan.
+    index.remove(p);
     removidos++;
-    if (apagarOrfas && restos.length > 1) await apagarOrfas(restos).catch(() => {});
   }
   if (removidos && log) log(`Main channel: ${removidos} file(s) deleted on Telegram removed from the drive.`);
   return removidos;

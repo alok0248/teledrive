@@ -47,10 +47,12 @@ function mostrar(id) {
 function render(s) {
   estado = s;
   const logado = s.status === 'conectado' || s.status === 'montado';
+  // First sign-in of a new account: ask what to sync before the drive is used at all.
+  const setupPendente = logado && !!(s.sync && s.sync.setupNeeded);
   if (s.versao) $('versaoApp').textContent = 'v' + s.versao;
   // The header carries navigation only after sign-in. Before that the window has a single job —
   // take the app key (public build) or show the QR code — so Options and Log stay out of the way.
-  document.querySelector('nav').classList.toggle('oculto', !logado);
+  document.querySelector('nav').classList.toggle('oculto', !logado || setupPendente);
   document.querySelectorAll('.nav').forEach((b) => b.classList.remove('oculto'));
   $('usuario').innerHTML = s.user ? `Signed in as<br><b></b>` : '';
   if (s.user) $('usuario').querySelector('b').textContent = s.user.name || s.user.phone;
@@ -64,6 +66,7 @@ function render(s) {
   $('telaLogin').classList.toggle('modo-chave', semChave);
   if (!logado) {
     telaAtual = 'unidade';   // nav is hidden while signed out: never leave a dead screen open
+    setupDados = null;
     mostrar('telaLogin');
     $('passoChave').classList.toggle('oculto', !formChave);
     $('btCancelarChave').classList.toggle('oculto', !editandoChave);
@@ -83,6 +86,10 @@ function render(s) {
     // QR Code starts by itself, no clicking needed
     if (s.hasApi && !formChave && aba === 'qr' && s.status === 'desconectado' && !qrPedido) { qrPedido = true; api.qrIniciar(); }
     if (s.status === 'aguardando-qr') qrPedido = true;
+  } else if (setupPendente) {
+    qrPedido = false;
+    mostrar('telaSetup');
+    if (!setupDados) carregarSetup();
   } else {
     qrPedido = false;
     mostrar({ unidade: 'telaUnidade', sync: 'telaSync', backup: 'telaBackup', ftp: 'telaFtp', s3: 'telaS3', opcoes: 'telaOpcoes', registro: 'telaRegistro' }[telaAtual]);
@@ -646,6 +653,69 @@ $('btLimparPrevias').onclick = async () => { if (await chamar($('btLimparPrevias
 $('btSair').onclick = async () => {
   if (!confirm('Sign out? The drive will be unmounted. The files stay in the Telegram channel.')) return;
   await chamar($('btSair'), 'sair');
+};
+
+// ---------- first setup: what to bring from Telegram into the drive ----------
+let setupDados = null;       // { pastas:[], conversas:[], erro }
+let setupCarregando = null;
+function itemSetup(c, extra) {
+  const el = document.createElement('div');
+  el.className = 'conv';
+  el.innerHTML = '<input type="checkbox"><span class="t"></span><span class="tag"></span>';
+  const cb = el.querySelector('input');
+  cb.checked = !!c.on;
+  cb.onchange = () => { c.on = cb.checked; };
+  el.querySelector('.t').textContent = c.title;
+  el.querySelector('.tag').textContent = extra || '';
+  el.onclick = (e) => { if (e.target !== cb) { cb.checked = !cb.checked; cb.onchange(); } };
+  return el;
+}
+function desenharSetup() {
+  if (!setupDados) return;
+  const pastas = $('setupPastas');
+  pastas.innerHTML = '';
+  if (setupDados.erro) pastas.innerHTML = '<p class="vazio">Could not load your Telegram folders. You can finish now and change this later in Sync.</p>';
+  else if (!setupDados.pastas.length) pastas.innerHTML = '<p class="vazio">No private channels found on Telegram. You can still create folders in the drive.</p>';
+  else for (const p of setupDados.pastas) pastas.appendChild(itemSetup(p, `folder ${p.path}`));
+  const lista = $('setupConversas');
+  lista.innerHTML = '';
+  if (setupDados.erro) lista.innerHTML = '<p class="vazio">Could not load your chats. You can finish now and change this later in Sync.</p>';
+  else {
+    const f = $('setupFiltro').value.trim().toLowerCase();
+    const mostrarLista = setupDados.conversas.filter((c) => !f || c.title.toLowerCase().includes(f));
+    if (!mostrarLista.length) lista.innerHTML = '<p class="vazio">No chats found.</p>';
+    for (const c of mostrarLista) lista.appendChild(itemSetup(c, [rotulo[c.kind], c.criador ? 'yours' : '', c.arquivado ? 'archived' : ''].filter(Boolean).join(' · ')));
+  }
+  $('btConcluirSetup').disabled = false;
+}
+async function carregarSetup() {
+  if (setupCarregando) return setupCarregando;
+  $('btConcluirSetup').disabled = true;
+  setupCarregando = (async () => {
+    const r = await chamar(null, 'listarSetup');
+    setupCarregando = null;
+    setupDados = r ? { pastas: r.pastas || [], conversas: r.conversas || [], erro: false } : { pastas: [], conversas: [], erro: true };
+    desenharSetup();
+  })();
+  return setupCarregando;
+}
+$('setupFiltro').addEventListener('input', () => setupDados && desenharSetup());
+$('setupPastasTodas').onclick = () => { if (setupDados) { setupDados.pastas.forEach((p) => { p.on = true; }); desenharSetup(); } };
+$('setupPastasNenhuma').onclick = () => { if (setupDados) { setupDados.pastas.forEach((p) => { p.on = false; }); desenharSetup(); } };
+$('setupConvTodas').onclick = () => { if (setupDados) { setupDados.conversas.forEach((c) => { c.on = true; }); desenharSetup(); } };
+$('setupConvNenhuma').onclick = () => { if (setupDados) { setupDados.conversas.forEach((c) => { c.on = false; }); desenharSetup(); } };
+$('btConcluirSetup').onclick = async () => {
+  if (!setupDados) { await carregarSetup(); if (!setupDados) return; }
+  const escolha = {
+    pastas: setupDados.pastas.map(({ key, title, ref, on }) => ({ key, title, ref, on })),
+    conversas: setupDados.conversas.map(({ key, title, kind, ref, on }) => ({ key, title, kind, ref, on })),
+  };
+  if (await chamar($('btConcluirSetup'), 'concluirSetup', escolha)) {
+    const pastasOn = escolha.pastas.filter((p) => p.on).length;
+    const chatsOn = escolha.conversas.filter((c) => c.on).length;
+    setupDados = null;
+    toast(`Setup finished: ${pastasOn} folder(s) and ${chatsOn} chat(s) selected. Importing from Telegram...`);
+  }
 };
 
 // ---------- sync ----------

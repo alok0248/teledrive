@@ -10,7 +10,7 @@ const { DriveServer } = require('./webdav');
 const { Mounter, winfspInstalled, freeLetters, limparCacheAntigo } = require('./mount');
 const { lerChaveEmbutida } = require('./chave-api');
 const QRCode = require('qrcode');
-const { importarConversas, mesclarIndices, migrarCategorias, reconciliarMensagensPrincipal, recuperarCanalPrincipal, PASTA_RAIZ, estaExcluido, pastaDaConversa, caminhoLivre } = require('./sync');
+const { importarConversas, mesclarIndices, migrarCategorias, reconciliarMensagensPrincipal, recuperarCanalPrincipal, PASTA_RAIZ, estaExcluido, pastaDaConversa, caminhoLivre, nomeSeguro } = require('./sync');
 const { Pastas } = require('./pastas');
 const { Miniaturas } = require('./miniaturas');
 const cifra = require('./cifra');
@@ -70,6 +70,7 @@ class Engine {
     this.status = this.config.session && this._api() ? 'reconectando' : 'desconectado';
     this._backupTimer = null;
     this._backingUp = false;
+    this._setupPendente = false; // first sign-in: ask what to sync before touching the drive
     this.index.onChange = () => { this._scheduleBackup(); this._emit(); };
     this.pastas = new Pastas(this);
     this.transfers = new TransferManager({ engine: this, log: this.log });
@@ -955,6 +956,7 @@ class Engine {
     await this._loadIndex(ch.created);
     this._carregarChave();
     if (this.index.meta.cifra && !this.tg.chave) this.log('This account has encrypted files: enter the password in Options > Encryption to open them on this computer.');
+    this._definirSetupPendente();
     this.status = 'conectado';
     await this._startServer();
     this._iniciarTimers();
@@ -963,7 +965,22 @@ class Engine {
   }
 
   async _loadIndex(fresh) {
-    const hasLocal = this.index.load();
+    let hasLocal = false;
+    const contaAtual = this.user && this.user.id ? String(this.user.id) : null;
+    const contaAnterior = this.config.lastAccountId ? String(this.config.lastAccountId) : null;
+    if (contaAtual && contaAnterior && contaAtual !== contaAnterior) {
+      // A different Telegram account is signing in: never mix its drive with the previous one,
+      // and forget the old channel's index message ids so they can never be deleted here.
+      this._arquivarIndiceAnterior();
+      this.config.lastBackupMsgId = null;
+      this.config.indexBackupIds = [];
+    } else {
+      hasLocal = this.index.load();
+      // Signing back into the same account: the safety copy made at sign-out may be newer than
+      // the channel backup, so it wins over starting empty.
+      if (!hasLocal && this._restaurarCopiaSeguranca()) hasLocal = true;
+    }
+    if (contaAtual && contaAtual !== contaAnterior) { this.config.lastAccountId = contaAtual; this.saveConfig(this.config); }
     if (fresh) { if (!hasLocal) this.index.saveNow(); return; }
     try {
       const remoto = await this.tg.findLatestIndex(hasLocal ? this.config.lastBackupMsgId : null);
@@ -980,6 +997,122 @@ class Engine {
     } catch (e) { this.log('Could not read the index from the channel:', e.message); }
     migrarCategorias(this.index, this.log);
     this.log(`Index: ${this.index.stats().files} files, ${this.index.stats().dirs} folders.`);
+  }
+
+  /** Local safety copy of the index taken on sign-out (restored when the same account signs back in). */
+  _copiaSegurancaIndice() {
+    try {
+      const src = path.join(this.dataDir, 'indice.json');
+      if (!fs.existsSync(src)) return false;
+      fs.mkdirSync(this.dataDir, { recursive: true });
+      fs.copyFileSync(src, path.join(this.dataDir, 'indice-anterior.json'));
+      const base = this._arqBase();
+      if (fs.existsSync(base)) fs.copyFileSync(base, path.join(this.dataDir, 'indice-anterior-base.json'));
+      return true;
+    } catch { return false; }
+  }
+
+  _restaurarCopiaSeguranca() {
+    const id = this.user && this.user.id ? String(this.user.id) : null;
+    const de = this.config.copiaIndiceDe ? String(this.config.copiaIndiceDe) : null;
+    if (!id || !de || id !== de) return false;
+    const arq = path.join(this.dataDir, 'indice-anterior.json');
+    if (!fs.existsSync(arq)) return false;
+    try {
+      const data = JSON.parse(fs.readFileSync(arq, 'utf8'));
+      if (!data || typeof data !== 'object' || !Array.isArray(data.nodes)) return false;
+      this.index.fromJSON(data);
+      this.index.saveNow();
+      const base = path.join(this.dataDir, 'indice-anterior-base.json');
+      try { if (fs.existsSync(base)) fs.copyFileSync(base, this._arqBase()); } catch { }
+      this.log(`Index restored from the local safety copy (${this.index.stats().files} files).`);
+      return true;
+    } catch { return false; }
+  }
+
+  /** Moves the previous account's index files aside so another account starts with a clean drive. */
+  _arquivarIndiceAnterior() {
+    try {
+      const src = path.join(this.dataDir, 'indice.json');
+      if (fs.existsSync(src)) fs.copyFileSync(src, path.join(this.dataDir, 'indice-outra-conta.json'));
+      const base = this._arqBase();
+      if (fs.existsSync(base)) fs.copyFileSync(base, path.join(this.dataDir, 'indice-outra-conta-base.json'));
+      for (const f of [src, this._arqBase(), path.join(this.dataDir, 'indice.json.bak'), path.join(this.dataDir, 'indice.json.bak1')]) {
+        try { fs.rmSync(f, { force: true }); } catch { }
+      }
+      this.index._reset();
+      this.log('A different Telegram account signed in: the previous index was set aside (indice-outra-conta.json).');
+    } catch { }
+  }
+
+  // ---------- First setup: ask what to sync before anything touches the drive ----------
+  /**
+   * A brand-new account (empty index, no chats or folders chosen) needs the setup screen.
+   * A drive that already has files or choices is marked as set up and never asked again.
+   */
+  _definirSetupPendente() {
+    const meta = this.index.meta || {};
+    this._setupPendente = false;
+    if (meta.setup && meta.setup.done) return false;
+    const chats = Object.values(meta.sync?.chats || {});
+    const pastas = Object.values(meta.pastas || {});
+    if (chats.length || pastas.length || this.index.stats().files > 0) {
+      meta.setup = { done: true, at: Date.now(), automatic: true };
+      this.index.changed();
+      return false;
+    }
+    this._setupPendente = true;
+    return true;
+  }
+
+  get setupNeeded() { return !!this._setupPendente; }
+
+  /**
+   * What the setup screen offers: private channels created by the user (each becomes a drive
+   * folder) and the chats whose files can be shown under \Telegram\<chat>. Nothing is changed here.
+   */
+  async listarSetup() {
+    if (!this.tg || !this.tg.peer) throw new Error('Sign in to Telegram first.');
+    const todas = await this.listarConversas();
+    const pastas = [], conversas = [];
+    for (const c of todas) {
+      const base = { key: c.key, title: c.title, kind: c.kind, ref: c.ref, criador: !!c.criador, arquivado: !!c.arquivado };
+      if (c.kind === 'canal' && c.criador && c.privado) {
+        const path = '/' + nomeSeguro(c.title, 'Channel');
+        pastas.push({ ...base, path, on: !c.excluido });
+      } else {
+        conversas.push({ ...base, pasta: c.pasta, on: !c.excluido && !!c.on });
+      }
+    }
+    return { needed: !!this._setupPendente, pastas, conversas };
+  }
+
+  /** Saves the setup choice: unchecked Telegram folders are excluded (kept on Telegram) and the first import starts. */
+  async concluirSetup({ pastas, conversas } = {}) {
+    if (!this.tg || !this.tg.peer) throw new Error('Sign in to Telegram first.');
+    const meta = this.index.meta;
+    if (meta.setup && meta.setup.done) return this._syncInfo(); // already done (double click)
+    meta.exclude = meta.exclude || {};
+    for (const p of pastas || []) {
+      if (!p || !p.ref) continue;
+      const path = '/' + nomeSeguro(p.title, 'Channel');
+      const k = keyOf(path);
+      if (p.on) { if (meta.exclude[k]) meta.exclude[k] = { path, on: false, at: Date.now() }; }
+      else meta.exclude[k] = { path, on: true, at: Date.now() };
+    }
+    this.salvarSync({ conversas: (conversas || []).filter((c) => c && c.key && c.ref).map((c) => ({ key: c.key, title: c.title, kind: c.kind, ref: c.ref, on: !!c.on })) });
+    meta.setup = { done: true, at: Date.now() };
+    this._setupPendente = false;
+    this.index.changed();
+    this.index.saveNow();
+    const marcadas = Object.values(meta.sync?.chats || {}).filter((c) => c.on).length;
+    const pastasOn = (pastas || []).filter((p) => p && p.ref && p.on).length;
+    this.log(`Setup finished: ${pastasOn} Telegram folder(s) kept on the drive, ${marcadas} chat(s) selected. Syncing only reads Telegram: nothing is moved or deleted.`);
+    this._emit();
+    // Link the selected channels as folders, then bring the files in (background).
+    this.cicloPastas(false).catch((e) => this.log('Folders:', e.errorMessage || e.message));
+    if (marcadas) this.sincronizar().catch(() => {});
+    return this._syncInfo();
   }
 
   // ---------- Vários computadores: o índice no canal é mesclado com o local ----------
@@ -1143,6 +1276,7 @@ class Engine {
       marcadas: chats.filter((c) => c.on && !estaExcluido(this.index, pastaDaConversa(c))).length, auto: this.config.syncAuto !== false, ultimaBusca: this._ultimaBusca || null,
       modo: this.config.syncModo === 'horario' ? 'horario' : 'intervalo', intervaloMin: this._intervaloSync(), horario: this.config.syncHorario || '03:00',
       proxima: this._proximaSync(),
+      setupNeeded: !!this._setupPendente,
       pastas: this.pastas.lista(),
       exclude: Object.values(this.index.meta.exclude || {}).filter((e) => e && e.on !== false).map((e) => ({ path: e.path })),
       deletar: this._deleteCfg(),
@@ -1425,8 +1559,9 @@ class Engine {
       for (const f of lista) { if (!f.parts || !f.parts.length) continue; await this.moverParaLixeira(f.path, f.parts); }
       return;
     }
-    if (!removed || !removed.length) return;
-    if (!manter) await this.apagarOrfas(removed);
+    // 'keep' (the default): only the drive list changes. Nothing is deleted on Telegram here, so a
+    // delete from the drive can never destroy the user's files; permanent removal needs the
+    // explicit "Delete permanently from Telegram too" mode (or the recycle bin).
   }
 
   /** Deletes a path from the drive using the same rules as the mounted drive (used by the in-app transfer list). */
@@ -1570,6 +1705,7 @@ class Engine {
 
   /** Pastas = canais: cria canais de pastas novas, detecta canais novos, traz o que chegou nos canais. */
   cicloPastas(completo) {
+    if (this._setupPendente) return Promise.resolve(); // first setup chooses which Telegram folders to keep
     if (this._pastasRodando) return Promise.resolve();
     this._pastasRodando = true;
     const t0 = Date.now();
@@ -1598,7 +1734,9 @@ class Engine {
     const t0 = Date.now();
     try {
       await this.pastas.verificarApagados();
-      await reconciliarMensagensPrincipal(this.tg, this.index, this.log, (p) => this.apagarOrfas(p));
+      // Only the index entry is dropped when a Telegram message is gone; no other message of the
+      // drive is touched here (a multi-part file must never lose its remaining parts).
+      await reconciliarMensagensPrincipal(this.tg, this.index, this.log);
       const seg = Math.round((Date.now() - t0) / 1000);
       if (seg >= 20) this.log(`Deleted-files check took ${seg} s.`);
     } catch (e) {
@@ -1783,24 +1921,41 @@ class Engine {
       const json = this.index.toJSON();
       const id = await this.tg.backupIndex(json);
       clearTimeout(this._backupTimer); this._backupTimer = null;
+      // Keep the last three index copies in the channel: if the newest one is ever unreadable or
+      // wrong, another computer still falls back to an older one instead of starting empty.
+      const hist = Array.isArray(this.config.indexBackupIds) ? this.config.indexBackupIds.filter((x) => Number.isInteger(x)) : [];
+      if (old && !hist.includes(old)) hist.push(old);
+      if (!hist.includes(id)) hist.push(id);
+      const manter = hist.slice(-3);
+      const apagar = hist.filter((x) => !manter.includes(x) && x !== id);
+      this.config.indexBackupIds = manter;
       this.config.lastBackupMsgId = id;
       this.saveConfig(this.config);
       this._gravarBase(json);
-      if (old && old !== id) await this.tg.deleteMessages([old]).catch(() => {});
+      for (const velho of apagar) await this.tg.deleteMessages([velho]).catch(() => {});
       this.log('Index saved to Telegram (rev', this.index.rev + ').');
     }).finally(() => { this._backingUp = false; });
   }
 
   async logout() {
     await this.shutdown();
+    // Keep a local safety copy of the index before the session is cleared: signing back into the
+    // same account on this computer restores it even if the channel copy is old.
+    try {
+      if (this.index.rev) {
+        this.index.saveNow();
+        const id = (this.user && this.user.id) || this.config.lastAccountId || null;
+        if (this._copiaSegurancaIndice()) this.config.copiaIndiceDe = id || '';
+      }
+    } catch {}
     if (this.tg) { await this.tg.connect().catch(() => {}); await this.tg.logout(); await this.tg.disconnect(); }
-    this.config.session = ''; this.config.channel = null; this.config.lastBackupMsgId = null; this.config.chaveCifra = ''; this.config.cifrar = false;
+    this.config.session = ''; this.config.channel = null; this.config.lastBackupMsgId = null; this.config.indexBackupIds = []; this.config.chaveCifra = ''; this.config.cifrar = false;
     if (this.tg) this.tg.chave = null;
     this.saveConfig(this.config);
     try { fs.rmSync(path.join(this.dataDir, 'indice.json'), { force: true }); } catch {}
     try { fs.rmSync(this._arqBase(), { force: true }); } catch {}
     this.index._reset();
-    this.user = null; this.status = 'desconectado';
+    this.user = null; this._setupPendente = false; this.status = 'desconectado';
     this._emit();
   }
 

@@ -305,10 +305,10 @@ class DriveServer {
       this.log('Failed to read', node.path, e.message);
       if (e && e.code === 'ENOENT' && !aborted && this.index.get(node.path)) {
         try {
-          const manter = this.ganchos.antesDeApagar ? this.ganchos.antesDeApagar(node.path) : false;
-          const removed = this.index.remove(node.path);
+          // Only the index entry is dropped. The other parts (if any) stay on Telegram so a deep
+          // scan can rebuild the file; nothing is deleted because one read failed.
+          this.index.remove(node.path);
           this.log(`Removed missing file from index (deleted on Telegram): ${node.path}`);
-          if (!manter && removed.length > 1) this._deleteOrphans(removed).catch(() => {});
         } catch {}
       }
       res.destroy(e);
