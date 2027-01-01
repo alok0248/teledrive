@@ -37,12 +37,13 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
  * reaproveitadas: em versões anteriores isso enchia o disco C:. Apaga as pastas antigas que não têm
  * nenhum envio pendente ("Dirty"). Devolve {apagados, bytes, mantidas}.
  */
-async function limparCacheAntigo(cacheDir, manter) {
+async function limparCacheAntigo(cacheDir, manter, protegidos) {
   const fsp = fs.promises;
   const r = { apagados: 0, bytes: 0, mantidas: 0 };
   const meta = path.join(cacheDir, 'vfsMeta'), dados = path.join(cacheDir, 'vfs');
   let pastas = [];
   try { pastas = await fsp.readdir(dados); } catch { return r; }
+  const resguardados = protegidos || new Set();
   const tamanho = async (d) => { let t = 0; try { for (const e of await fsp.readdir(d, { withFileTypes: true, recursive: true })) if (e.isFile()) { try { t += (await fsp.stat(path.join(e.parentPath || e.path, e.name))).size; } catch {} } } catch {} return t; };
   const temPendente = async (d) => {
     try {
@@ -56,9 +57,13 @@ async function limparCacheAntigo(cacheDir, manter) {
   };
   for (const p of pastas) {
     if (manter && p === manter) continue;
+    const pasta = path.join(dados, p);
+    let emFila = false;
+    for (const f of resguardados) { if (f === pasta || f.startsWith(pasta + path.sep)) { emFila = true; break; } }
+    if (emFila) { r.mantidas++; continue; }
     if (await temPendente(path.join(meta, p))) { r.mantidas++; continue; }
-    r.bytes += await tamanho(path.join(dados, p));
-    await fsp.rm(path.join(dados, p), { recursive: true, force: true }).catch(() => {});
+    r.bytes += await tamanho(pasta);
+    await fsp.rm(pasta, { recursive: true, force: true }).catch(() => {});
     await fsp.rm(path.join(meta, p), { recursive: true, force: true }).catch(() => {});
     r.apagados++;
   }

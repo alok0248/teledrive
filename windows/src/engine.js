@@ -1663,7 +1663,9 @@ class Engine {
     const r = await this.mounter.mount({ letter: this.config.letter || 'T', port: this.server.port, token: this.token, label: 'TeleDrive', cacheSizeGB: this.config.cacheSizeGB, comCache: this.config.modoEnvio === 'cache', resumeUploads: this.config.modoEnvio === 'resume', transfers: this.config.transfersConcurrency || 2 });
     this.status = 'montado';
     if (r.mode === 'rclone' && this.config.miniaturas !== false) this.miniaturas.iniciar();
-    this._limpiarDisco(r.mode === 'rclone' && (this.config.modoEnvio === 'cache' || this.config.modoEnvio === 'resume'));
+    // Clean old caches BEFORE resuming them: the cleanup keeps folders that still have
+    // dirty uploads, and resuming marks them clean (so doing it first would delete the source).
+    await this._limpiarDisco(r.mode === 'rclone' && (this.config.modoEnvio === 'cache' || this.config.modoEnvio === 'resume'));
     this._retomarCacheSujo();
     this.log(`Drive ${r.letter}: mounted (${r.mode === 'rclone' ? 'full mode' : 'native mode'}).`);
     this._emit();
@@ -1682,8 +1684,9 @@ class Engine {
         for (const p of ps) { const st = await fs.promises.stat(path.join(d, p)).catch(() => null); if (st && st.mtimeMs > maior) { maior = st.mtimeMs; manter = p; } }
       }
       const dirs = new Set([path.join(this.mounter.cacheDir), path.join(this.dataDir, 'cache')]);
+      const protegidos = new Set((this._stageQueue || []).map((j) => j && j.temp).filter(Boolean).map((f) => path.resolve(f)));
       let total = { apagados: 0, bytes: 0, mantidas: 0 };
-      for (const d of dirs) { const r = await limparCacheAntigo(d, manter); total.apagados += r.apagados; total.bytes += r.bytes; total.mantidas += r.mantidas; }
+      for (const d of dirs) { const r = await limparCacheAntigo(d, manter, protegidos); total.apagados += r.apagados; total.bytes += r.bytes; total.mantidas += r.mantidas; }
       if (total.apagados) this.log(`Disk space freed: ${(total.bytes / 1073741824).toFixed(1)} GB of old cache deleted.`);
       if (total.mantidas) this.log(`${total.mantidas} old cache folder(s) have unfinished uploads; kept on disk.`);
       await fs.promises.rm(path.join(this.dataDir, 'temp'), { recursive: true, force: true }).catch(() => {});
